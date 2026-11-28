@@ -1,0 +1,8 @@
+{
+  "name": "同频演练室 — 狗头军师异性沟通与脱单实训平台",
+  "description": "面向游戏爱好者的异性对话模拟训练平台，内置开源 goutoujunshi 狗头军师知识包与联网实时学习引擎，帮助你从同好破冰走到稳定恋爱与婚姻。",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

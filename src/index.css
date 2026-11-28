@@ -1,0 +1,153 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-display: "Plus Jakarta Sans", "Noto Sans SC", -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-sans: "Noto Sans SC", "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: #F7F8FA;
+    color: #111827;
+    overflow-x: hidden;
+  }
+
+  h1, h2, h3, h4 {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle architectural scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.25);
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.45);
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* Dynamic Limited-Time Badge Motion (compositor-only transform & opacity) */
+@keyframes badge-orbit-cw {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes badge-orbit-ccw {
+  from {
+    transform: rotate(360deg);
+  }
+  to {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes badge-foil-sheen {
+  0% {
+    transform: translateX(-160%) skewX(-24deg);
+    opacity: 0;
+  }
+  18% {
+    opacity: 0.72;
+  }
+  42% {
+    transform: translateX(170%) skewX(-24deg);
+    opacity: 0;
+  }
+  100% {
+    transform: translateX(170%) skewX(-24deg);
+    opacity: 0;
+  }
+}
+
+@keyframes badge-aura-breathe {
+  0%,
+  100% {
+    transform: scale(0.96);
+    opacity: 0.42;
+  }
+  50% {
+    transform: scale(1.05);
+    opacity: 0.82;
+  }
+}
+
+@keyframes badge-reveal-pop {
+  0% {
+    transform: translateY(10px) scale(0.92);
+    opacity: 0;
+  }
+  100% {
+    transform: translateY(0) scale(1);
+    opacity: 1;
+  }
+}
+
+.badge-orbit-cw {
+  transform-origin: 50% 50%;
+  animation: badge-orbit-cw 24s linear infinite;
+}
+
+.badge-orbit-ccw {
+  transform-origin: 50% 50%;
+  animation: badge-orbit-ccw 32s linear infinite;
+}
+
+.badge-foil-sheen {
+  animation: badge-foil-sheen 4.8s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+.badge-aura-breathe {
+  transform-origin: 50% 50%;
+  animation: badge-aura-breathe 3.6s ease-in-out infinite;
+}
+
+.badge-reveal-pop {
+  animation: badge-reveal-pop 420ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .badge-orbit-cw,
+  .badge-orbit-ccw,
+  .badge-foil-sheen,
+  .badge-aura-breathe,
+  .badge-reveal-pop {
+    animation: none !important;
+  }
+}
+
+
