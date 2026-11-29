@@ -200,13 +200,23 @@ export interface Persona {
   isCustom?: boolean;
 }
 
+export interface StageMindsetItem {
+  title: string;
+  tip: string;
+}
+
 export interface TrainingStage {
   id: TrainingStageId;
   order: number;
   name: string;
   shortName: string;
+  journeyLabel: string;
+  journeyPhaseLabel: string;
   objective: string;
   goutoujunshiFocus: string;
+  coreMindsets: StageMindsetItem[];
+  avoidTrap: string;
+  nextStageSignal: string;
   recommendedSkillFiles: string[];
 }
 

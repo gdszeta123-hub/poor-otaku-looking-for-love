@@ -37,6 +37,7 @@ import {
   TONE_STYLE_OPTIONS,
   TRAINING_STAGES,
   getScenarioScriptsForGender,
+  getScenarioScriptsForStage,
   getTargetGender,
   getToneStyleOption,
   resolveScriptOpening,
@@ -72,6 +73,7 @@ import { ConversationRhythmPanel } from './ConversationRhythmPanel';
 import { DeepDebriefModal } from './DeepDebriefModal';
 import { GuidedInitPanel } from './GuidedInitPanel';
 import { SmartIcebreakerPanel } from './SmartIcebreakerPanel';
+import { StageAdvancementGuide } from './StageAdvancementGuide';
 import {
   PracticeNotesPanel,
   type QuotedMessageDraft,
@@ -232,6 +234,7 @@ export function TrainingArena({
   const targetRoleLabel = isFemaleUser ? '男性' : '女性';
   const targetPronoun = isFemaleUser ? '他' : '她';
   const scenarioScripts = getScenarioScriptsForGender(userProfile.gender);
+  const stageScenarioScripts = getScenarioScriptsForStage(userProfile.gender, stage.id);
   const outboundProfile = buildPrivacySafeProfile(userProfile, privacyMaskEnabled);
 
   const buildInitialMessages = (targetPersona: Persona, targetStageId: TrainingStageId): ChatMessage[] => {
@@ -330,8 +333,17 @@ export function TrainingArena({
   const [isTriggeringTwist, setIsTriggeringTwist] = useState<boolean>(false);
 
   const activeScript: ScenarioScript | null =
-    scenarioScripts.find((s) => s.id === activeScriptId) ?? null;
+    stageScenarioScripts.find((s) => s.id === activeScriptId) ?? null;
   const activeToneOption = getToneStyleOption(toneStyle);
+
+  // Keep activeScriptId consistent when stage or user gender changes externally
+  useEffect(() => {
+    if (!activeScriptId) return;
+    const belongsToStage = stageScenarioScripts.some((s) => s.id === activeScriptId);
+    if (!belongsToStage) {
+      setActiveScriptId(stageScenarioScripts[0]?.id ?? null);
+    }
+  }, [stage.id, userProfile.gender, activeScriptId, stageScenarioScripts]);
 
   // Coach Reply Assist Drawer
   const [isAssisting, setIsAssisting] = useState(false);
@@ -567,7 +579,7 @@ export function TrainingArena({
     }
 
     const personaBoosted = Boolean(difficultyBoostMapRef.current[persona.id]);
-    const scriptObj = scenarioScripts.find((s) => s.id === activeScriptId) ?? null;
+    const scriptObj = stageScenarioScripts.find((s) => s.id === activeScriptId) ?? null;
     if (scriptObj && !pendingMeta) {
       const startAff = getEffectiveInitialAffinity(scriptObj.recommendedStageId, personaBoosted);
       setMessages(buildScriptMessages(scriptObj, persona));
@@ -859,6 +871,18 @@ export function TrainingArena({
       }
       return next;
     });
+  };
+
+  const handleChangeStage = (nextStageId: TrainingStageId) => {
+    if (isBusy) return;
+    if (nextStageId === stage.id) return;
+    if (activeScriptId !== null) {
+      const nextStageScripts = getScenarioScriptsForStage(userProfile.gender, nextStageId);
+      setActiveScriptId(nextStageScripts[0]?.id ?? null);
+    } else {
+      setActiveScriptId(null);
+    }
+    onSelectStage(nextStageId);
   };
 
   const handleSelectScript = (script: ScenarioScript | null) => {
@@ -1931,10 +1955,7 @@ export function TrainingArena({
                 <button
                   key={st.id}
                   type="button"
-                  onClick={() => {
-                    setActiveScriptId(null);
-                    onSelectStage(st.id);
-                  }}
+                  onClick={() => handleChangeStage(st.id)}
                   className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     isSelected
                       ? 'bg-white text-[#111827] shadow-xs'
@@ -1973,12 +1994,15 @@ export function TrainingArena({
           </div>
         </div>
 
-        {/* Row 3: Immersive Preset Scenario Scripts */}
-        <div className="pt-3 border-t border-[#F1F5F9] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        {/* Row 3: Stage-Matched Immersive Preset Scenario Scripts */}
+        <div className="pt-3 border-t border-[#F1F5F9] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
           <div className="flex items-center gap-2 overflow-x-auto pb-1 sm:pb-0">
             <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#526071] whitespace-nowrap shrink-0 mr-1">
               <Clapperboard className="w-3.5 h-3.5 text-[#2554C7]" />
-              情景剧本
+              <span>情景剧本</span>
+              <span className="text-[11px] text-[#2554C7] bg-[#EEF3FC] px-1.5 py-0.5 rounded">
+                {stage.shortName}专属
+              </span>
             </span>
 
             <button
@@ -1994,7 +2018,7 @@ export function TrainingArena({
               自由演练
             </button>
 
-            {scenarioScripts.map((script) => {
+            {stageScenarioScripts.map((script) => {
               const isSelected = activeScriptId === script.id;
               return (
                 <button
@@ -2015,16 +2039,24 @@ export function TrainingArena({
             })}
           </div>
 
-          {activeScript && (
-            <button
-              type="button"
-              onClick={() => handleSelectScript(null)}
-              disabled={isBusy}
-              className="text-xs font-medium text-[#526071] hover:text-[#2554C7] whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-auto"
-            >
-              退出剧本
-            </button>
-          )}
+          {activeScript ? (
+            <div className="flex items-center gap-2.5 min-w-0 self-start sm:self-auto">
+              <span
+                className="hidden xl:inline text-[11px] text-[#64748B] truncate max-w-[260px]"
+                title={`${activeScript.location} · ${activeScript.summary}`}
+              >
+                {activeScript.location}
+              </span>
+              <button
+                type="button"
+                onClick={() => handleSelectScript(null)}
+                disabled={isBusy}
+                className="text-xs font-medium text-[#526071] hover:text-[#2554C7] whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                退出剧本
+              </button>
+            </div>
+          ) : null}
         </div>
       </section>
 
@@ -2860,6 +2892,13 @@ export function TrainingArena({
               </div>
             )}
 
+            {/* Real-Time Stage Advancement Guide & Love Journey Position */}
+            <StageAdvancementGuide
+              currentStage={stage}
+              disabled={isBusy}
+              onSelectStage={handleChangeStage}
+            />
+
             {/* Responsive Grid: Side-by-side on Tablet (md), stacked on Mobile & Desktop Sidebar */}
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-1 gap-3.5 md:gap-4">
               {/* Live 5-Dimension Communication Radar Chart */}
@@ -3416,19 +3455,18 @@ export function TrainingArena({
 
               {/* 5 Relationship Stages */}
               <div className="space-y-2">
-                <div className="text-xs font-semibold text-[#526071]">关系推进阶段</div>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-xs font-semibold text-[#526071]">关系推进阶段</div>
+                  <span className="text-[11px] text-[#64748B]">切换阶段会同步更新下方剧本</span>
+                </div>
                 <div className="grid grid-cols-2 gap-2">
                   {TRAINING_STAGES.map((st) => {
-                    const isSelected = st.id === stage.id && activeScriptId === null;
+                    const isSelected = st.id === stage.id;
                     return (
                       <button
                         key={st.id}
                         type="button"
-                        onClick={() => {
-                          setActiveScriptId(null);
-                          onSelectStage(st.id);
-                          setShowMobileSetupSheet(false);
-                        }}
+                        onClick={() => handleChangeStage(st.id)}
                         className={`h-11 px-3 rounded-xl border text-xs font-medium text-left transition-colors cursor-pointer ${
                           isSelected
                             ? 'bg-[#EEF3FC] border-[#2554C7] text-[#1D429E]'
@@ -3442,9 +3480,16 @@ export function TrainingArena({
                 </div>
               </div>
 
-              {/* Scenario Scripts */}
+              {/* Stage-Specific Scenario Scripts */}
               <div className="space-y-2">
-                <div className="text-xs font-semibold text-[#526071]">情景剧本</div>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-xs font-semibold text-[#526071]">
+                    情景剧本 · {stage.shortName}专属
+                  </div>
+                  <span className="text-[11px] text-[#2554C7]">
+                    共 {stageScenarioScripts.length} 个情境
+                  </span>
+                </div>
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
@@ -3460,7 +3505,7 @@ export function TrainingArena({
                   >
                     自由演练（按阶段）
                   </button>
-                  {scenarioScripts.map((script) => {
+                  {stageScenarioScripts.map((script) => {
                     const isSelected = activeScriptId === script.id;
                     return (
                       <button

@@ -254,11 +254,14 @@ export function ApiConfigStudio({
   }, [runtimeConfig]);
 
   const handleOneClickPullModels = useCallback(
-    async (target: ModelCatalogTarget) => {
+    async (target: ModelCatalogTarget, forceRefresh = true) => {
       setIsPullingModels(true);
       setPullError(null);
       try {
-        const params = new URLSearchParams({ provider: target, refresh: '1' });
+        const params = new URLSearchParams({ provider: target });
+        if (forceRefresh) {
+          params.set('refresh', '1');
+        }
         const res = await fetch(`/api/engine/models?${params.toString()}`);
         const data = await parseApiJson<LiveModelCatalogResult & { error?: string }>(
           res,
@@ -269,13 +272,24 @@ export function ApiConfigStudio({
         }
         setPulledCatalogs((prev) => ({ ...prev, [target]: data }));
       } catch (err) {
-        setPullError(err instanceof Error ? err.message : '拉取最新模型失败，请稍后重试');
+        if (forceRefresh) {
+          setPullError(err instanceof Error ? err.message : '拉取最新模型失败，请稍后重试');
+        }
       } finally {
         setIsPullingModels(false);
       }
     },
     []
   );
+
+  // Automatically fetch the latest live model catalog for the currently viewed platform once per session
+  const autoPulledPlatformsRef = useRef<Set<ModelCatalogTarget>>(new Set());
+  useEffect(() => {
+    if (autoPulledPlatformsRef.current.has(selectedPlatform)) return;
+    if (pulledCatalogs[selectedPlatform]) return;
+    autoPulledPlatformsRef.current.add(selectedPlatform);
+    void handleOneClickPullModels(selectedPlatform, false);
+  }, [selectedPlatform, pulledCatalogs, handleOneClickPullModels]);
 
   const selectedCompatPreset = useMemo(() => {
     if (

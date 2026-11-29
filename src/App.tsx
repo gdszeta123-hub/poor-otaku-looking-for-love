@@ -562,7 +562,11 @@ export default function App() {
         }
         handleEngineResponse(data.usedModel, data.fallbackTriggered);
         if (data.intelItem) {
-          setIntelItems((prev) => [data.intelItem as WebIntelItem, ...prev].slice(0, 20));
+          const freshItem = data.intelItem as WebIntelItem;
+          setIntelItems((prev) => [
+            freshItem,
+            ...prev.filter((item) => item.topic.trim() !== freshItem.topic.trim()),
+          ].slice(0, 20));
         }
       } catch (err) {
         setLearningError(err instanceof Error ? err.message : '联网检索异常，请稍后重试');
@@ -573,15 +577,24 @@ export default function App() {
     [userProfile, privacyMaskEnabled, apiEngine, handleEngineResponse]
   );
 
-  // Automatic real-time web-connected learning on first boot (if empty) & periodically every 15 minutes
+  // Automatic real-time web-connected learning on boot (if empty OR stale > 24h) & periodically every 15 minutes
   useEffect(() => {
     if (!autoLearnEnabled) return;
     const presetTopics = PRESET_INTEL_TOPICS_BY_GENDER[userProfile.gender];
 
-    if (!initialAutoLearnTriggered.current && intelItems.length === 0) {
+    const latestLearnedAt = intelItems[0]?.learnedAt ? Date.parse(intelItems[0].learnedAt) : 0;
+    const isIntelStale =
+      intelItems.length === 0 ||
+      !Number.isFinite(latestLearnedAt) ||
+      Date.now() - latestLearnedAt > 24 * 60 * 60 * 1000;
+
+    if (!initialAutoLearnTriggered.current && isIntelStale) {
       initialAutoLearnTriggered.current = true;
-      const firstPreset = presetTopics[0];
-      void handleLearnTopic(firstPreset.query, firstPreset.category);
+      const pickPreset =
+        intelItems.length === 0
+          ? presetTopics[0]
+          : presetTopics[Math.floor(Math.random() * presetTopics.length)];
+      void handleLearnTopic(pickPreset.query, pickPreset.category);
     }
 
     const intervalId = window.setInterval(() => {
@@ -591,7 +604,7 @@ export default function App() {
     }, 15 * 60 * 1000);
 
     return () => window.clearInterval(intervalId);
-  }, [autoLearnEnabled, intelItems.length, userProfile.gender, handleLearnTopic]);
+  }, [autoLearnEnabled, intelItems, userProfile.gender, handleLearnTopic]);
 
   const handleSyncCustomHobbies = useCallback(
     async (
@@ -652,6 +665,60 @@ export default function App() {
     },
     [apiEngine, handleEngineResponse]
   );
+
+  // Auto-sync uncovered user games/hobbies and refresh custom web-synced KB entries older than 7 days
+  const initialHobbyRefreshRef = useRef(false);
+  useEffect(() => {
+    if (!autoLearnEnabled || initialHobbyRefreshRef.current || builtInHobbyEntries.length === 0) {
+      return;
+    }
+    initialHobbyRefreshRef.current = true;
+
+    const STALE_HOBBY_KB_MS = 7 * 24 * 60 * 60 * 1000;
+    const now = Date.now();
+    const matchesAnyEntry = (topicName: string, list: HobbyKnowledgeEntry[]) => {
+      const norm = topicName.trim().toLowerCase();
+      return list.some(
+        (e) =>
+          e.canonicalName.toLowerCase() === norm ||
+          e.aliases.some((a) => a.toLowerCase() === norm || norm.includes(a.toLowerCase()))
+      );
+    };
+
+    const uncoveredTopics: Array<{ name: string; category: 'game' | 'hobby' }> = [];
+    for (const g of userProfile.favoriteGames) {
+      if (!matchesAnyEntry(g, builtInHobbyEntries) && !matchesAnyEntry(g, customHobbyKnowledge)) {
+        uncoveredTopics.push({ name: g, category: 'game' });
+      }
+    }
+    for (const h of userProfile.otherHobbies) {
+      if (!matchesAnyEntry(h, builtInHobbyEntries) && !matchesAnyEntry(h, customHobbyKnowledge)) {
+        uncoveredTopics.push({ name: h, category: 'hobby' });
+      }
+    }
+
+    const staleTopics: Array<{ name: string; category: 'game' | 'hobby' }> = customHobbyKnowledge
+      .filter((entry) => {
+        const ts = entry.updatedAt ? Date.parse(entry.updatedAt) : 0;
+        return !Number.isFinite(ts) || now - ts > STALE_HOBBY_KB_MS;
+      })
+      .slice(0, 4)
+      .map((entry) => ({ name: entry.canonicalName, category: entry.category }));
+
+    if (uncoveredTopics.length > 0) {
+      void handleSyncCustomHobbies(uncoveredTopics.slice(0, 6), false);
+    }
+    if (staleTopics.length > 0) {
+      void handleSyncCustomHobbies(staleTopics, true);
+    }
+  }, [
+    autoLearnEnabled,
+    builtInHobbyEntries,
+    customHobbyKnowledge,
+    userProfile.favoriteGames,
+    userProfile.otherHobbies,
+    handleSyncCustomHobbies,
+  ]);
 
   const handleRunDiagnosis = async (profileToUse: UserProfile) => {
     setIsDiagnosing(true);

@@ -2237,11 +2237,12 @@ ${gameContext}
   }
 
   // Try Gemini Google Search Grounding first; on 429/503 in auto mode, fail over seamlessly to live web search + DeepSeek
+  const currentYear = new Date().getFullYear();
   try {
     const { response, rawText, usedModel, fallbackTriggered } = await generateWithEngine(
       requestedEngine,
       {
-        contents: `请使用 Google Search 联网搜索关于“${params.query}”的最新真实信息与趋势（优先关注 2025-2026 年的真实游戏生态、年轻群体社交与约会习惯）。
+        contents: `请使用 Google Search 联网搜索关于“${params.query}”的最新真实信息与趋势（优先关注 ${currentYear - 1}-${currentYear} 年的真实游戏生态、年轻群体社交与约会习惯）。
 ${gameContext}
 
 请将搜索学习到的时效信息，结合“帮助${params.userProfile?.gender === 'female' ? '女生' : '男生'}提升异性对话能力、建立共同兴趣好感、走向认真恋爱与稳定关系”的目标，提炼成一个严格合法的 JSON 对象（不要输出 JSON 以外的废话）：

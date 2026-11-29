@@ -5,6 +5,7 @@ import type {
   ToneStyleId,
   ToneStyleOption,
   TrainingStage,
+  TrainingStageId,
   UserGender,
   UserProfile,
 } from '../types/training';
@@ -80,8 +81,26 @@ export const TRAINING_STAGES: TrainingStage[] = [
     order: 1,
     name: '阶段一：同好破冰',
     shortName: '同好破冰',
+    journeyLabel: '破冰',
+    journeyPhaseLabel: '旅程起点 · 建立低压力舒适第一印象',
     objective: '从游戏局内/社群刚加上好友，建立轻松、不油腻、有记忆点的第一印象，避免连环查户口或尴尬冷场。',
     goutoujunshiFocus: '好奇而非审讯 · 问-听-回应-分享循环 · 长度与口吻校准',
+    coreMindsets: [
+      {
+        title: '用具体画面接话，代替泛泛寒暄',
+        tip: '优先聊刚一起经历的局内趣事、角色梗或现场细节，比“在干嘛/吃了吗”更容易让人放松回复。',
+      },
+      {
+        title: '问-听-回应-分享，拒绝连环审讯',
+        tip: '每次提问前先给出自己的小感受或小自嘲，让对话像抛接球，而不是面试查户口。',
+      },
+      {
+        title: '校准字数与节奏，留出呼吸感',
+        tip: '初期回复长度与对方大致对齐，不必长篇大论科普攻略，留一个轻松好接的小钩子即可。',
+      },
+    ],
+    avoidTrap: '刚加好友就追问年龄住址感情史，或一上来居高临下教对方怎么玩游戏。',
+    nextStageSignal: '对方开始主动接梗、回复带有表情或反问你的日常，即可进阶「02. 共鸣升温」。',
     recommendedSkillFiles: [
       'SKILL.md',
       'references/knowledge/06-吸引约会与关系启动.md',
@@ -93,8 +112,26 @@ export const TRAINING_STAGES: TrainingStage[] = [
     order: 2,
     name: '阶段二：共鸣升温',
     shortName: '共鸣升温',
+    journeyLabel: '共鸣',
+    journeyPhaseLabel: '熟络建立 · 从共同爱好切入真实生活',
     objective: '跳出单一攻略或客套寒暄，把共同游戏体验转化为情绪共鸣与生活日常分享，提供温暖情绪价值。',
     goutoujunshiFocus: '情绪承接 · 巧妙接话 · 真诚认可而非泛泛吹捧',
+    coreMindsets: [
+      {
+        title: '先接住情绪，再聊事实与解法',
+        tip: '对方吐槽加班累或连跪郁闷时，先共情当下的感受，别急着讲道理或分析操作失误。',
+      },
+      {
+        title: '从“一起玩什么”延展到“你是怎样的人”',
+        tip: '借着游戏里的默契或审美偏好，自然过渡到下班回血方式、美食、音乐等生活切片。',
+      },
+      {
+        title: '真诚具体认可，建立独特记忆点',
+        tip: '夸对方“刚才救场特别稳”或“挑作品眼光很毒”，远比笼统的“你真厉害”更有温度。',
+      },
+    ],
+    avoidTrap: '聊了两周话题仍死锁在“上线吗/打几把”，把自己聊成纯功能性游戏工具人。',
+    nextStageSignal: '双方形成高频日常分享、开始聊游戏外的生活细节与观点，即可进阶「03. 暧昧推拉」。',
     recommendedSkillFiles: [
       'SKILL.md',
       'references/practical/为他人提供情绪价值：温暖且有效的回应指南.md',
@@ -106,8 +143,26 @@ export const TRAINING_STAGES: TrainingStage[] = [
     order: 3,
     name: '阶段三：暧昧推拉',
     shortName: '暧昧推拉',
+    journeyLabel: '暧昧',
+    journeyPhaseLabel: '破界关键 · 打破纯搭子边界制造心动张力',
     objective: '打破“只当游戏搭子/纯朋友”的局限，用轻松调侃、具体欣赏与松弛感制造恰到好处的男女张力。',
     goutoujunshiFocus: '场景感与松弛感 · 主动表达欣赏 · 不贬低不操控',
+    coreMindsets: [
+      {
+        title: '释放“专属偏爱”而非广撒网客套',
+        tip: '把“跟你连麦完全不累”“看到这个第一反应想到你”这类轻度偏爱自然表达出来，悄悄越过普通朋友线。',
+      },
+      {
+        title: '接住对方的轻度调侃，别直男式澄清',
+        tip: '遇到带点小醋意或打趣的试探，顺着玩笑轻轻反撩一句，既显松弛又能测出对方的真实温度。',
+      },
+      {
+        title: '欣赏而不讨好，保持平等松弛感',
+        tip: '可以真诚表达喜欢和心动，但绝不靠贬低自己或生硬土味情话强推关系。',
+      },
+    ],
+    avoidTrap: '怕尴尬一直把暧昧信号当玩笑打哈哈搪塞过去，或操之过急突然生硬表白施压。',
+    nextStageSignal: '对方接住你的偏爱信号、主动报备日常并释放期待，即可进阶「04. 约见落地」。',
     recommendedSkillFiles: [
       'SKILL.md',
       'references/practical/场景感、松弛感与社交校准：从接话到关系推进.md',
@@ -119,8 +174,26 @@ export const TRAINING_STAGES: TrainingStage[] = [
     order: 4,
     name: '阶段四：约见落地',
     shortName: '约见落地',
+    journeyLabel: '约会',
+    journeyPhaseLabel: '现实转场 · 线上热度自然转化为线下相处',
     objective: '将线上聊得来的热度顺滑落到具体、低压力、可退出的第一次线下约会，并妥善应对改期或犹豫。',
     goutoujunshiFocus: '低压力具体邀约 · 给台阶不施压 · 互惠信号判断',
+    coreMindsets: [
+      {
+        title: '给出具体、短时长、可退出的方案',
+        tip: '用“周六下午去那家安静咖啡馆/主机馆坐两小时”替代模糊的“有空一起吃饭吗”，大幅降低赴约门槛。',
+      },
+      {
+        title: '替对方卸下奔现紧张感，展现体贴分寸',
+        tip: '提前沟通穿搭特征或位置细节、留出自由选择空间，让对方感到轻松安全而非被掌控。',
+      },
+      {
+        title: '善用约后余温，锚定下一次见面',
+        tip: '散场报平安后点出一个现场让你开心的真实细节，顺势埋下二次约会伏笔，别用“早点睡”草草收尾。',
+      },
+    ],
+    avoidTrap: '对方临时改期就情绪内耗或追问逼迫，或约会全程只顾着讲自己忽略对方的舒适度。',
+    nextStageSignal: '线下相处自然愉悦、双方乐意规划后续见面并开始谈及彼此期待，即可进阶「05. 长期关系」。',
     recommendedSkillFiles: [
       'SKILL.md',
       'references/practical/主动表达、第一次见面与自然接触.md',
@@ -132,8 +205,26 @@ export const TRAINING_STAGES: TrainingStage[] = [
     order: 5,
     name: '阶段五：长期与婚姻共识',
     shortName: '长期关系',
+    journeyLabel: '稳定',
+    journeyPhaseLabel: '稳定同行 · 经营长期亲密关系与未来共识',
     objective: '确认恋爱关系，坦诚协商“个人爱好与伴侣陪伴”的平衡、冲突修复、消费观与未来成家节奏。',
     goutoujunshiFocus: '明确关系期待 · 理性冲突修复 · 婚姻家庭生命周期共识',
+    coreMindsets: [
+      {
+        title: '把分歧从“我对你错”转为“我们共同解题”',
+        tip: '面对游戏时间与周末陪伴冲突，先认可对方的情绪与需求，再切分清晰的时间块达成双赢。',
+      },
+      {
+        title: '表达真实需要，拒绝口是心非与冷暴力',
+        tip: '想念、委屈或需要独处空间都温和直说，给足确定性的安抚与下次见面/安排的明确承诺。',
+      },
+      {
+        title: '把抽象未来拆成可落地的日常共识',
+        tip: '聊到作息、消费、异地或成家规划时，不敷衍拖延也不空头画饼，一步步对齐彼此底线与节奏。',
+      },
+    ],
+    avoidTrap: '遇到情绪分歧立刻陷入防御辩解、翻旧账或用“随你吧”式冷处理消耗信任。',
+    nextStageSignal: '双方能在坚持各自热爱的同频里彼此托底，形成稳定、互惠、可持续的长期伴侣默契。',
     recommendedSkillFiles: [
       'SKILL.md',
       'references/knowledge/07-沟通冲突与修复.md',
@@ -482,6 +573,9 @@ export function getPresetPersonasForUserGender(userGender: UserGender): Persona[
   return userGender === 'female' ? PRESET_MALE_PERSONAS : PRESET_FEMALE_PERSONAS;
 }
 
+const CURRENT_INTEL_YEAR = new Date().getFullYear();
+const RECENT_INTEL_YEAR_SPAN = `${CURRENT_INTEL_YEAR - 1} ${CURRENT_INTEL_YEAR}`;
+
 export const PRESET_INTEL_TOPICS_BY_GENDER: Record<
   UserGender,
   {
@@ -494,7 +588,7 @@ export const PRESET_INTEL_TOPICS_BY_GENDER: Record<
     {
       label: '当下女性玩家最喜欢的联机游戏与破冰话题',
       category: '游戏同好热点',
-      query: '2025 2026 最受女生欢迎的双人联机游戏 休闲游戏 开黑破冰聊天话题',
+      query: `${RECENT_INTEL_YEAR_SPAN} 最受女生欢迎的双人联机游戏 休闲游戏 开黑破冰聊天话题`,
     },
     {
       label: '避免“直男说教”与“查户口”的高情商聊天策略',
@@ -516,7 +610,7 @@ export const PRESET_INTEL_TOPICS_BY_GENDER: Record<
     {
       label: '当下男女同好最容易破冰升温的合作游戏与话题',
       category: '游戏同好热点',
-      query: '2025 2026 情侣男女双人合作联机游戏 破冰聊天 共同兴趣升温话题',
+      query: `${RECENT_INTEL_YEAR_SPAN} 情侣男女双人合作联机游戏 破冰聊天 共同兴趣升温话题`,
     },
     {
       label: '如何分辨男生的礼貌客气与真实心动信号，减少内耗',
@@ -585,51 +679,148 @@ export const COMMON_PAIN_POINTS = COMMON_PAIN_POINTS_BY_GENDER.male;
 
 export const SCENARIO_SCRIPTS_BY_GENDER: Record<UserGender, ScenarioScript[]> = {
   male: [
+    // ==================== 阶段 01：初识破冰 ====================
     {
       id: 'coop_squad_encounter',
       title: '游戏开黑偶遇',
       shortTitle: '游戏开黑偶遇',
       location: '晚间语音房散场 · 微信刚通过好友',
-      atmosphere: '刚打完两局逆风翻盘，轻松带点小兴奋的同好破冰时刻',
+      atmosphere: '刚打完两局逆风翻盘，轻松带点小兴奋的队友初识破冰',
       recommendedStageId: 'icebreaker',
-      summary: '朋友五排缺人拉进来的女生，配合很默契，散场后顺手互加了微信。',
-      coachingTip: '顺着刚才局内的轻松细节自然接话，切忌连环查户口或居高临下教操作。',
+      summary: '朋友拉进联机局的新队友，配合意外默契，散场后顺手互加了微信。',
+      coachingTip: '顺着刚才局内的轻松画面自然接话，切忌连环查户口或居高临下教操作。',
       contextTemplate:
-        '【情景剧本 · 游戏开黑偶遇】周五晚上，共同朋友拉了个五排语音房打《{{game}}》。你们俩在局内配合意外默契，连赢了两把逆风局。散场后顺手互加了微信，刚通过好友验证。',
+        '【情景剧本 · 破冰 · 游戏开黑偶遇】周五晚上，共同朋友拉了个语音房一起玩《{{coopGame}}》。你们俩在局内配合意外默契，连赢了两把逆风局。散场后顺手互加了微信，刚通过好友验证。',
       openingMessageTemplate:
-        '哈哈通过啦！刚刚那把《{{game}}》最后我差点以为要被翻盘了，多亏你在语音里一直帮我报点兜底，不然我肯定慌得乱按技能了😂',
+        '哈哈通过啦！刚刚那把《{{coopGame}}》最后我差点以为要寄了，多亏你在语音里一直帮我报点兜底，不然我肯定慌得乱按技能了😂',
       initialMood: '开黑尽兴 · 友好破冰',
     },
     {
       id: 'anime_expo_meetup',
-      title: '线下漫展搭讪',
-      shortTitle: '线下漫展搭讪',
+      title: '线下漫展偶遇',
+      shortTitle: '线下漫展偶遇',
       location: '漫展/游戏展试玩区 · 散场返程地铁',
       atmosphere: '刚在展台排了半小时队聊得投机，趁热打铁延续线下好感',
       recommendedStageId: 'icebreaker',
       summary: '在线下漫展/游戏试玩区排队时因共同喜爱聊起来，顺手互加了微信。',
       coachingTip: '紧扣刚才现场的共同画面感轻松收尾，埋下一个低压力的后续话题钩子。',
       contextTemplate:
-        '【情景剧本 · 线下漫展搭讪】周末线下漫展的《{{game}}》主题试玩区排长队，你和她因为聊起角色设定和周边意外投机，散场前大方互加了微信。现在傍晚六点多，你们各自坐上了返程地铁。',
+        '【情景剧本 · 破冰 · 线下漫展偶遇】周末线下漫展的《{{game}}》主题试玩区排长队，你和她因为聊起角色设定和周边意外投机，散场前大方互加了微信。现在傍晚六点多，你们各自坐上了返程地铁。',
       openingMessageTemplate:
         '刚挤上地铁坐下来，今天在展馆走了快两万步腿都要断了哈哈！不过刚才排队跟你聊《{{game}}》的时候时间过得超快，你最后抽到想要的那个限定徽章了吗？',
       initialMood: '累并开心 · 印象不错',
     },
     {
+      id: 'community_dm_icebreaker',
+      title: '同好群点赞私聊',
+      shortTitle: '同好群点赞破冰',
+      location: '游戏同好群 · 刚互加好友的首次私聊',
+      atmosphere: '在群里接梗合拍后加了好友，用低压力细节开启一对一聊天',
+      recommendedStageId: 'icebreaker',
+      summary: '你们在同好群聊《{{game}}》互相接梗笑翻，刚通过好友，她先发来轻松招呼。',
+      coachingTip: '保持群里那种自然松弛的接梗感，不要突然切换成“你在哪上班多大啦”的面试语气。',
+      contextTemplate:
+        '【情景剧本 · 破冰 · 同好群点赞私聊】你们在一个百人游戏同好群里聊《{{game}}》的剧情名场面，接连几个吐槽都精准踩在彼此笑点上。你顺手加了她微信，她很快通过并打招呼。',
+      openingMessageTemplate:
+        '哈哈哈终于在群外接头了！刚才看你在群里吐槽《{{game}}》那段我差点笑呛到，顺手点进你朋友圈还看到你晒的桌面，感觉咱俩审美频率挺接近的诶。',
+      initialMood: '轻松有趣 · 好奇初识',
+    },
+
+    // ==================== 阶段 02：同好深聊 ====================
+    {
+      id: 'regular_teammate_debrief',
+      title: '固定队友赛后闲聊',
+      shortTitle: '固定队友闲聊',
+      location: '认识两周 · 下班后刚打完两把联机局',
+      atmosphere: '从临时开黑变成固定搭子，适合从游戏自然过渡到各自日常',
+      recommendedStageId: 'shared_interest',
+      summary: '最近一周经常一起打《{{coopGame}}》，今天刚收工，聊着复盘慢慢转到下班生活。',
+      coachingTip: '别只停留在战绩和攻略里，借着她的疲惫或吐槽轻轻切入生活细节与情绪共鸣。',
+      contextTemplate:
+        '【情景剧本 · 同好深聊 · 固定队友赛后闲聊】认识两周，你们几乎每隔两天就会约一把《{{coopGame}}》。今晚九点多刚打完两局收工，她边喝水边在微信上跟你复盘刚才的搞笑配合。',
+      openingMessageTemplate:
+        '今天这两把《{{coopGame}}》总算把白天被甲方气出来的血压给降下去了哈哈！话说我发现跟你当队友挺奇妙的，明明输了一把我也完全没红温。你平时下班除了打游戏，一般还会怎么回血呀？',
+      initialMood: '默契放松 · 愿意分享',
+    },
+    {
+      id: 'coop_stuck_teammate',
+      title: '双人卡关互坑复盘',
+      shortTitle: '双人卡关互坑',
+      location: '周末下午 · 双人合作模式中场休息',
+      atmosphere: '一起在难关反复白给却笑得停不下来，彼此距离迅速拉近',
+      recommendedStageId: 'shared_interest',
+      summary: '你们约好一起推《{{coopGame}}》合作关卡，卡了半小时互相背锅又互相兜底。',
+      coachingTip: '多肯定配合中的默契和搞笑瞬间，绝对不要说教指责操作，顺势聊出性格反差感。',
+      contextTemplate:
+        '【情景剧本 · 同好深聊 · 双人卡关互坑】周日下午，你们连麦一起推《{{coopGame}}》里一个特别吃配合的关卡，连续翻车七八次后决定先中场休息十分钟。她发来一张游戏截图吐槽。',
+      openingMessageTemplate:
+        '我刚去泡了杯茶冷静一下，笑死，刚才那个地方我跳歪了三次你居然一次都没叹气😂 说真的，换我哥们估计早开始急眼指挥了，你平时性格也是这么稳的吗？',
+      initialMood: '笑闹松弛 · 信任加深',
+    },
+    {
+      id: 'hobby_crossover_rec',
+      title: '互相安利跨界同好',
+      shortTitle: '安利入坑延展',
+      location: '工作日晚间 · 试玩你推荐的作品后',
+      atmosphere: '话题从单一游戏成功延伸到审美、追番、咖啡等多元生活圈',
+      recommendedStageId: 'shared_interest',
+      summary: '她按你前几天的安利去体验了《{{game}}》或你提过的小众爱好，兴奋发来反馈。',
+      coachingTip: '接住她的好奇心并顺手反问她的真实感受，避免开启“长篇大论百科科普模式”。',
+      contextTemplate:
+        '【情景剧本 · 同好深聊 · 互相安利跨界同好】前两天聊天时你随口安利了《{{game}}》里的一个设定，没想到她真的放在心上抽空去体验了。晚上八点多她发来消息分享初体验。',
+      openingMessageTemplate:
+        '汇报一下！我昨晚真的去试了你安利的《{{game}}》，本来只想看半小时结果差点熬到一点钟哈哈。不得不说你挑作品的眼光挺毒的，那我是不是也得回敬你一个我的私藏歌单或宝藏小店？',
+      initialMood: '兴奋热络 · 双向安利',
+    },
+
+    // ==================== 阶段 03：暧昧升温 ====================
+    {
       id: 'late_night_coop_voice',
-      title: '深夜连麦升温',
+      title: '深夜连麦睡前余温',
       shortTitle: '深夜连麦升温',
       location: '晚上十一点半 · 刚挂断双人游戏语音',
       atmosphere: '安静惬意的睡前余温，适合轻轻打破“纯游戏搭子”的边界',
       recommendedStageId: 'playful_spark',
-      summary: '连着一周一起玩双人合作游戏，今晚语音结束转回微信聊睡前日常。',
+      summary: '连着一周一起玩双人联机，今晚挂断语音后转回微信聊睡前日常，气氛微甜。',
       coachingTip: '既不要只聊明天打哪一关，也别生硬表白；用具体真诚的欣赏拉出一点轻松张力。',
       contextTemplate:
-        '【情景剧本 · 深夜连麦升温】晚上十一点半，你们刚打完两个小时的《{{game}}》连麦语音，全程笑声不断。挂断语音后她没有立刻睡，很快在微信上给你发来消息。',
+        '【情景剧本 · 暧昧升温 · 深夜连麦睡前余温】晚上十一点半，你们刚打完两个小时的《{{coopGame}}》双人语音，全程笑声不断。挂断语音后她没有立刻睡，很快在微信上给你发来消息。',
       openingMessageTemplate:
-        '刚洗完漱躺下，脑子里还全是我们刚才在《{{game}}》里互坑的画面哈哈。说真的，我平时其实挺怕跟不太熟的人开麦的，但跟你语音居然一点都不觉得尬。',
+        '刚洗完漱躺下，脑子里还全是我们刚才在《{{coopGame}}》里互坑的画面哈哈。说真的，我平时其实挺怕跟不太熟的人开麦的，但跟你语音居然一点都不觉得消耗能量。',
       initialMood: '放松微醺 · 好感升温',
     },
+    {
+      id: 'teammate_jealousy_tease',
+      title: '专属队友小醋意试探',
+      shortTitle: '队友变偏爱试探',
+      location: '周末晚间 · 看到你在线却没喊她双排',
+      atmosphere: '借着“游戏搭子”的名义发出带点小醋意的试探，是打破兄弟感的关键窗口',
+      recommendedStageId: 'playful_spark',
+      summary: '她上线看到你刚结束一局《{{coopGame}}》，半开玩笑发来消息试探你把她排在第几位。',
+      coachingTip: '别直男式解释“那是大学室友啦”然后结束对话！接住她的玩笑，大方给到一点专属偏爱感。',
+      contextTemplate:
+        '【情景剧本 · 暧昧升温 · 专属队友小醋意试探】认识快一个月，平时晚上你们几乎默认一起联机。今晚她忙完上线，刚好看到你游戏头像显示刚打完一把《{{coopGame}}》，于是发来一条带点小调侃的微信。',
+      openingMessageTemplate:
+        '好家伙，我刚上线就看见你背着我偷偷开了一把《{{coopGame}}》呀？看来我的“首席固定队友”位置今天差点要保不住了是不是😏',
+      initialMood: '轻度调侃 · 试探偏爱',
+    },
+    {
+      id: 'rainy_evening_thinking_of_you',
+      title: '雨夜路过想到你',
+      shortTitle: '日常偏爱拉扯',
+      location: '周四晚上下班 · 忽然下起小雨的回家路上',
+      atmosphere: '完全脱离游戏话题的生活化暧昧信号，考验如何接住并回抛心动感',
+      recommendedStageId: 'playful_spark',
+      summary: '下班遇上小雨，她拍了张路边橱窗发给你，说第一反应就觉得你会喜欢。',
+      coachingTip: '不要只回“挺好看的，记得带伞”把天聊死；顺着“你第一反应想到我”轻轻升级双向拉扯。',
+      contextTemplate:
+        '【情景剧本 · 暧昧升温 · 雨夜路过想到你】周四晚上七点半下着小雨，你们已经每天断断续续聊天快一个月。她下班路过一家亮着暖灯的杂货铺，随手拍了张照片发来。',
+      openingMessageTemplate:
+        '刚出公司突然下小雨了，路过拐角小店看到这个摆件，我第一反应居然是“如果让你看见肯定会笑”。奇怪，我最近好像不管看见什么好玩的东西，都会下意识想先发给你看。',
+      initialMood: '细腻心动 · 释放信号',
+    },
+
+    // ==================== 阶段 04：线下约会 ====================
     {
       id: 'first_offline_cafe',
       title: '首次线下咖啡约见',
@@ -640,22 +831,54 @@ export const SCENARIO_SCRIPTS_BY_GENDER: Record<UserGender, ScenarioScript[]> = 
       summary: '约好周末下午在安静咖啡馆首次线下见面，你已提前落座，她正在来的路上。',
       coachingTip: '先替对方卸下初见紧张感，用轻松幽默的细节互动自然过渡到面对面聊天。',
       contextTemplate:
-        '【情景剧本 · 首次线下咖啡约见】这是你们从线上同好聊熟后的第一次线下见面。周六下午两点半，你已经提前十分钟到了约好的独立咖啡馆靠窗位，她发来一条略带紧张的消息。',
+        '【情景剧本 · 线下约会 · 首次咖啡约见】这是你们从线上同好聊熟后的第一次线下见面。周六下午两点半，你已经提前十分钟到了约好的独立咖啡馆靠窗位，她发来一条略带紧张的消息。',
       openingMessageTemplate:
         '我刚出地铁口往咖啡馆这边走啦，大概还有五分钟到！突然有点紧张怎么回事哈哈，你现在坐里面哪边呀？先帮我剧透一下你今天穿的什么颜色衣服，免得我进去认错人社死。',
       initialMood: '微紧张 · 充满期待',
     },
     {
+      id: 'offline_arcade_coop_date',
+      title: '线上队友线下并肩约会',
+      shortTitle: '线下电玩/桌游约会',
+      location: '周日下午 · 主机体验馆 / 桌游猫咖实景并肩',
+      atmosphere: '把线上队友默契搬到线下并肩坐在一起，轻松零尴尬且极易升温',
+      recommendedStageId: 'offline_date',
+      summary: '你们约好在线下主机馆/桌游店并肩玩《{{coopGame}}》并顺便吃晚饭，刚玩完第一轮准备换场吃饭。',
+      coachingTip: '借着现实并肩的轻松氛围夸奖具体细节，自然主导下一段吃饭/散步节奏，同时照顾她的舒适度。',
+      contextTemplate:
+        '【情景剧本 · 线下约会 · 线上队友线下并肩】你们把线上《{{coopGame}}》队友情搬到了线下主机体验馆，刚并肩坐着通关了一大章，笑得眼泪都快出来了。现在傍晚五点半，你们准备去附近觅食，她低头整理东西时笑着开口。',
+      openingMessageTemplate:
+        '没想到在线下坐旁边一起打《{{coopGame}}》比连麦好玩十倍哈哈，刚刚看你急得手柄都快搓出火星子了！我现在有点饿了，附近那两家店你更想去吃哪一家呀，听咱金牌队友安排～',
+      initialMood: '松弛开心 · 氛围融洽',
+    },
+    {
+      id: 'post_date_afterglow',
+      title: '约会散场返程余温',
+      shortTitle: '约后返程升温',
+      location: '周六晚十点 · 首次线下约会结束各自到家',
+      atmosphere: '约会结束后最关键的确认窗口，决定是“客气收尾”还是“顺势预约下次”',
+      recommendedStageId: 'offline_date',
+      summary: '首次线下逛展+晚饭非常愉快，送她上车后各自刚到家，她发来报平安消息。',
+      coachingTip: '别只回“嗯早点睡”；点出一个让你心动的现场小细节，并轻巧种下第二次见面的期待。',
+      contextTemplate:
+        '【情景剧本 · 线下约会 · 约会散场返程余温】周六晚上十点，你们刚刚结束了第一次线下约会（逛展加安静吃晚饭）。把她送上车半小时后，她发来消息报平安。',
+      openingMessageTemplate:
+        '我安全到家啦！今天逛得特别开心，而且不知道为什么，明明是第一次线下见，跟你并排散步的时候居然完全没有想象中那种冷场尴尬。你到家了吗？',
+      initialMood: '意犹未尽 · 好感确认',
+    },
+
+    // ==================== 阶段 05：稳定磨合 ====================
+    {
       id: 'long_distance_video',
       title: '异地恋视频通话',
-      shortTitle: '异地恋视频通话',
+      shortTitle: '异地恋视频安抚',
       location: '工作日夜晚 · 异地两周未见后的视频前后',
       atmosphere: '想念又克制的亲密对话，考验情绪承接、安全感与见面规划',
       recommendedStageId: 'long_term_commitment',
       summary: '确定恋爱关系后暂时异地两周没见面，晚上视频聊完她流露出一点想念与小情绪。',
       coachingTip: '先认真接住她的想念和脆弱，别急着讲道理或催她早睡，给出具体的下次见面期待。',
       contextTemplate:
-        '【情景剧本 · 异地恋视频通话】你们确定恋爱关系后，因为工作/出差暂时异地两周没见到面。今晚视频通话聊了半小时，她刚看到你桌面上开着《{{game}}》的登录界面，挂断后在微信上发来消息。',
+        '【情景剧本 · 长期磨合 · 异地恋视频通话】你们确定恋爱关系后，因为工作/出差暂时异地两周没见到面。今晚视频通话聊了半小时，她刚看到你桌面上开着《{{game}}》的登录界面，挂断后在微信上发来消息。',
       openingMessageTemplate:
         '刚才挂视频之前看你电脑一直亮着《{{game}}》，是不是本来约了朋友开黑被我耽误了呀……其实这两周一个人下班回家好冷清，挂了视频反而更想你了，又怕老黏着你会显得我太矫情。',
       initialMood: '思念委屈 · 渴望安抚',
@@ -670,26 +893,42 @@ export const SCENARIO_SCRIPTS_BY_GENDER: Record<UserGender, ScenarioScript[]> = 
       summary: '你期待半年的大作本周末首发，而她本来计划周末拉你出门散步探店。',
       coachingTip: '不防御、不冷暴力、也不委屈自己乱承诺；用“先认可感受 + 切分清晰时间块”达成双赢。',
       contextTemplate:
-        '【情景剧本 · 游戏与陪伴磨合】你们交往半年多，感情稳定。这周末正好是你期待很久的新游戏发售日，但周五晚上她发来消息，提起了本来想和你一起出门逛逛的计划。',
+        '【情景剧本 · 长期磨合 · 游戏与陪伴磨合】你们交往半年多，感情稳定。这周末正好是你期待很久的新游戏发售日，但周五晚上她发来消息，提起了本来想和你一起出门逛逛的计划。',
       openingMessageTemplate:
         '对了，这周是不是你念叨了半年的那个新游戏上线呀？其实我本来还想周六下午拉你去新开的市集逛逛、顺便吃那家寿喜烧的……你要是周末想专心打游戏的话，我也可以自己约闺蜜去啦。',
       initialMood: '试探商量 · 期待被重视',
     },
+    {
+      id: 'life_teammate_future_talk',
+      title: '人生队友 · 未来规划深谈',
+      shortTitle: '人生队友未来深谈',
+      location: '恋爱一年 · 周日晚散步后的认真对话',
+      atmosphere: '从“一起玩的好队友”走向“过日子的人生队友”，对齐节奏、习惯与未来蓝图',
+      recommendedStageId: 'long_term_commitment',
+      summary: '交往近一年，你们聊到明年同居/换城市工作节奏与日常分工，她坦诚说出心里的期待与担忧。',
+      coachingTip: '避免敷衍“以后再说”或空头画饼；坦诚表达你的真实想法，把抽象焦虑拆解成彼此可执行的小共识。',
+      contextTemplate:
+        '【情景剧本 · 长期磨合 · 人生队友未来深谈】你们已经稳定交往快一年，彼此见过好友，开始认真考虑明年的同城居住与生活规划。周日晚上她靠在沙发上，认真地跟你聊起对未来的想法。',
+      openingMessageTemplate:
+        '其实这两天一直在想，我们打游戏配合这么默契，但真正搬到一起过日子的话，作息、花钱习惯还有家里催婚的节奏肯定都会慢慢冒出来。你心里对我们明年是怎么打算的呀？我想听听你最真实的想法。',
+      initialMood: '认真坦诚 · 寻求共识',
+    },
   ],
   female: [
+    // ==================== 阶段 01：初识破冰 ====================
     {
       id: 'f_coop_squad_encounter',
       title: '游戏开黑偶遇',
       shortTitle: '游戏开黑偶遇',
       location: '晚间语音房散场 · 微信刚通过好友',
-      atmosphere: '刚一起逆风翻盘，轻松有趣的同好破冰时刻',
+      atmosphere: '刚一起逆风翻盘，轻松有趣的队友初识破冰时刻',
       recommendedStageId: 'icebreaker',
-      summary: '朋友拉进五排的靠谱男生，配合默契又很有风度，散场后互加了微信。',
+      summary: '朋友拉进联机局的靠谱男生，配合默契又情绪稳定，散场后互加了微信。',
       coachingTip: '大方给出具体正向反馈并顺手留出轻松话题钩子，既不显得冷淡疏离，也不用刻意讨好。',
       contextTemplate:
-        '【情景剧本 · 游戏开黑偶遇】周五晚上，共同朋友组的五排语音房打《{{game}}》。他和你在关键团战配合超默契，全程情绪稳定从不怪队友。散场后顺手互加了微信，他很快发来第一条消息。',
+        '【情景剧本 · 破冰 · 游戏开黑偶遇】周五晚上，共同朋友组的语音房一起玩《{{coopGame}}》。他和你在关键配合里超默契，全程情绪稳定从不怪队友。散场后顺手互加了微信，他很快发来第一条消息。',
       openingMessageTemplate:
-        '刚通过好友！说实话今天最后两把《{{game}}》你那波关键支援挺救命的，好久没遇到打游戏心态这么稳的队友了。你平时一般也是周末晚上上线多吗？',
+        '刚通过好友！说实话今天最后两把《{{coopGame}}》你那波关键支援挺救命的，好久没遇到打游戏心态这么稳的队友了。你平时一般也是周末晚上上线多吗？',
       initialMood: '欣赏放松 · 友好破冰',
     },
     {
@@ -702,26 +941,122 @@ export const SCENARIO_SCRIPTS_BY_GENDER: Record<UserGender, ScenarioScript[]> = 
       summary: '在线下游戏展试玩区排队时聊起共同作品很合拍，顺手交换了微信。',
       coachingTip: '用具体画面感回应并抛回一个轻松的小互动，观察对方的接话诚意与延展度。',
       contextTemplate:
-        '【情景剧本 · 线下漫展偶遇】周末线下漫展的《{{game}}》试玩区排队，你和他聊起美术与剧情意外投机，散场前大方互加了微信。现在傍晚六点多，他坐上地铁后发来消息。',
+        '【情景剧本 · 破冰 · 线下漫展偶遇】周末线下漫展的《{{game}}》试玩区排队，你和他聊起美术与剧情意外投机，散场前大方互加了微信。现在傍晚六点多，他坐上地铁后发来消息。',
       openingMessageTemplate:
         '总算坐上地铁歇口气了，今天展馆里人多得像春运哈哈。不过刚才排队跟你聊《{{game}}》的时间过得特别快，你后来去领那个限量周边袋的时候排队还长吗？',
       initialMood: '回味愉快 · 印象不错',
     },
     {
+      id: 'f_community_dm_icebreaker',
+      title: '同好群接梗私聊',
+      shortTitle: '同好群点赞破冰',
+      location: '兴趣同好群 · 刚互加好友的首次私聊',
+      atmosphere: '群里互相接梗默契后自然转入私聊，节奏轻快无压力',
+      recommendedStageId: 'icebreaker',
+      summary: '在同好群聊《{{game}}》时他对你的一句吐槽很有共鸣，加好友后主动发来招呼。',
+      coachingTip: '轻松接住他的话题并顺手丢一个有趣的小问题，看看他是否懂得延续对话。',
+      contextTemplate:
+        '【情景剧本 · 破冰 · 同好群接梗私聊】你们在游戏/兴趣同好群聊起《{{game}}》，你发的一句犀利吐槽把他逗笑了。他大方申请加你微信，通过后很快发来第一条消息。',
+      openingMessageTemplate:
+        '哈喽，群里那个被你一句神吐槽笑出声的人来报道了！看你对《{{game}}》的细节观察挺细的，平时是不是也特别喜欢抠剧情和美术彩蛋呀？',
+      initialMood: '礼貌幽默 · 轻松破冰',
+    },
+
+    // ==================== 阶段 02：同好深聊 ====================
+    {
+      id: 'f_regular_teammate_debrief',
+      title: '固定队友赛后闲聊',
+      shortTitle: '固定队友闲聊',
+      location: '认识两周 · 下班后刚结束两把联机局',
+      atmosphere: '从临时队友升级成固定搭子，适合把话题从游戏延展到生活日常',
+      recommendedStageId: 'shared_interest',
+      summary: '最近一周你们成了《{{coopGame}}》固定搭子，今晚收工后他顺口聊起下班后的解压日常。',
+      coachingTip: '顺着轻松的队友氛围分享一点真实生活切片，避免一直只停在“明天几点开黑”的功能性交流。',
+      contextTemplate:
+        '【情景剧本 · 同好深聊 · 固定队友赛后闲聊】认识两周，你们隔三差五就约着打《{{coopGame}}》，配合越来越默契。今晚九点多刚打完收工，他在微信上发来消息。',
+      openingMessageTemplate:
+        '今天跟你打这两把《{{coopGame}}》太解压了，白天开了一天会本来脑子都僵了。说起来我们聊了这么多天游戏，我还不知道你周末不打游戏的时候最喜欢宅家干嘛还是出门乱逛呢？',
+      initialMood: '熟络松弛 · 主动了解',
+    },
+    {
+      id: 'f_coop_stuck_teammate',
+      title: '双人合作卡关默契',
+      shortTitle: '双人卡关互坑',
+      location: '周末下午 · 双人合作游戏短暂休息',
+      atmosphere: '一起翻车又笑成一团，最容易展现真实性格与情绪价值',
+      recommendedStageId: 'shared_interest',
+      summary: '你们一起开荒《{{coopGame}}》双人难关，连着团灭好几次后他笑着发来吐槽。',
+      coachingTip: '用俏皮自嘲或轻松反调侃接住他的幽默，既能拉近距离又很有个人魅力。',
+      contextTemplate:
+        '【情景剧本 · 同好深聊 · 双人合作卡关默契】周日下午，你们连麦一起开荒《{{coopGame}}》的合作关卡，连着翻车六次后中场歇口气。他截了张搞笑瞬间发到微信。',
+      openingMessageTemplate:
+        '笑死，刚才我把你坑掉下去那一幕我截到图了😂 不过说真的，好多朋友卡关两三次就开始烦躁，你还一直笑着帮我复盘走位，我得反思一下是不是该请你喝杯奶茶赔罪了。',
+      initialMood: '欢脱信任 · 好感累积',
+    },
+    {
+      id: 'f_hobby_crossover_rec',
+      title: '互相安利跨界同好',
+      shortTitle: '安利入坑延展',
+      location: '工作日晚间 · 打卡你推荐的作品/兴趣后',
+      atmosphere: '他把你随口提过的喜好放在心上并认真体验，聊天深度明显提升',
+      recommendedStageId: 'shared_interest',
+      summary: '你前几天随口提过《{{game}}》或一家喜欢的店/播客，他真的去体验后兴奋发来反馈。',
+      coachingTip: '大方肯定他的行动力与细心，同时分享一个更私人的小观点，把同好聊出专属共鸣。',
+      contextTemplate:
+        '【情景剧本 · 同好深聊 · 互相安利跨界同好】前两天聊天时你随口提过《{{game}}》里的某段音乐和氛围感，没想到他记在心里昨晚真的去体验了一遍，晚上发来反馈。',
+      openingMessageTemplate:
+        '必须来给你交作业了！昨晚我按你说的去试了《{{game}}》，那段配乐响起来的时候我瞬间懂你为什么喜欢它了。感觉你审美一直很在线，平时还有什么私藏宝藏愿意分享吗？',
+      initialMood: '认真投入 · 同频共鸣',
+    },
+
+    // ==================== 阶段 03：暧昧升温 ====================
+    {
       id: 'f_late_night_coop_voice',
-      title: '深夜连麦升温',
+      title: '深夜连麦睡前余温',
       shortTitle: '深夜连麦升温',
       location: '晚上十一点半 · 刚挂断双人游戏语音',
       atmosphere: '安静惬意的睡前余温，适合自然流露好感与拉近距离',
       recommendedStageId: 'playful_spark',
-      summary: '连着一周一起联机语音，今晚挂断后他发来一条略带试探和松弛感的晚安前消息。',
+      summary: '连着一周一起联机语音，今晚挂断后他发来一条略带试探和偏爱感的晚安前消息。',
       coachingTip: '接住他释放的偏爱信号，用轻松俏皮又真诚的回应微微推近距离，打破“纯游戏搭子”界限。',
       contextTemplate:
-        '【情景剧本 · 深夜连麦升温】晚上十一点半，你们刚打完两个小时的《{{game}}》双人语音。挂断后几分钟，他在微信上发来一条消息。',
+        '【情景剧本 · 暧昧升温 · 深夜连麦睡前余温】晚上十一点半，你们刚打完两个小时的《{{coopGame}}》双人语音。挂断后几分钟，他在微信上发来一条消息。',
       openingMessageTemplate:
-        '刚喝了口水准备睡，脑子里还一直在回放刚才在《{{game}}》里被你坑掉下悬崖那幕哈哈。说真的，我平时下班挺懒得跟人连麦的，但跟你一起打游戏感觉时间过得特别快。',
+        '刚喝了口水准备睡，脑子里还一直在回放刚才在《{{coopGame}}》里被你坑掉下悬崖那幕哈哈。说真的，我平时下班挺懒得跟人连麦的，但跟你一起打游戏感觉时间过得特别快。',
       initialMood: '放松心动 · 隐约偏爱',
     },
+    {
+      id: 'f_teammate_exclusive_signal',
+      title: '队友越界 · 偏爱信号试探',
+      shortTitle: '队友变偏爱试探',
+      location: '周末晚间 · 他婉拒了朋友局只为等你上线',
+      atmosphere: '他开始在细节里把你排在普通朋友前面，借一句轻松试探看你的态度',
+      recommendedStageId: 'playful_spark',
+      summary: '朋友喊他五排，他推掉了并提前发消息问你今晚想不想一起双排或随便聊会儿。',
+      coachingTip: '不用故意装冷漠也不用急着追问关系，用带点笑意的温柔肯定回应他的偏爱，看看他会不会更进一步。',
+      contextTemplate:
+        '【情景剧本 · 暧昧升温 · 偏爱信号试探】认识快一个月，今晚他大学室友喊他打《{{coopGame}}》五排，他却推说晚上有约，八点整准时给你发来微信。',
+      openingMessageTemplate:
+        '刚才哥们拉我五排打《{{coopGame}}》，我直接推了，心想万一你今晚想双排呢哈哈。话说我这么自觉给你留位置，是不是已经算脱离“普通游戏搭子”行列了？',
+      initialMood: '主动试探 · 期待回应',
+    },
+    {
+      id: 'f_rainy_evening_thinking',
+      title: '路过小店第一反应想到你',
+      shortTitle: '日常偏爱拉扯',
+      location: '周四晚间 · 他下班散步时发来日常分享',
+      atmosphere: '从游戏世界走进日常惦记，测试如何用松弛又有分寸的推拉继续升温',
+      recommendedStageId: 'playful_spark',
+      summary: '他路过一家甜品/书店随手拍下觉得适合你的东西发来，语气带着掩不住的在意。',
+      coachingTip: '自然接住这份惦记，轻轻调侃一句或留出一个线下小伏笔，把节奏握在自己手里。',
+      contextTemplate:
+        '【情景剧本 · 暧昧升温 · 路过小店想到你】周四晚上七点半，你们已经保持高频聊天近一个月。他下班路上经过一家亮着暖灯的小店，拍了张照片发给你。',
+      openingMessageTemplate:
+        '刚下班路过这家小店，看到橱窗里那个挂件我脑子里第一时间就蹦出你的名字哈哈。完蛋，我现在好像看到什么好玩的小东西都会条件反射想先拍给你看。',
+      initialMood: '温柔在意 · 心动试探',
+    },
+
+    // ==================== 阶段 04：线下约会 ====================
     {
       id: 'f_first_offline_cafe',
       title: '首次线下咖啡约见',
@@ -732,22 +1067,54 @@ export const SCENARIO_SCRIPTS_BY_GENDER: Record<UserGender, ScenarioScript[]> = 
       summary: '约好周末下午在安静咖啡馆首次见面，他已提前到达并帮你想好了细节。',
       coachingTip: '大方接住对方的贴心安排并展现轻松幽默感，把初见的紧张化成自然默契。',
       contextTemplate:
-        '【情景剧本 · 首次线下咖啡约见】这是你们从线上同好聊熟后的第一次线下见面。周六下午两点二十，他提前十分钟到了约好的咖啡馆，发来消息告诉你他的位置。',
+        '【情景剧本 · 线下约会 · 首次咖啡约见】这是你们从线上同好聊熟后的第一次线下见面。周六下午两点二十，他提前十分钟到了约好的咖啡馆，发来消息告诉你他的位置。',
       openingMessageTemplate:
         '我提前到了，占了个靠窗晒得到太阳的位置，顺手先问了店员今天手冲豆单。你路上慢慢来不着急，到了门口跟我说一声，我出来接你或者冲你挥手哈哈。',
       initialMood: '贴心期待 · 略有紧张',
     },
     {
+      id: 'f_offline_arcade_coop_date',
+      title: '线上队友线下并肩约会',
+      shortTitle: '线下电玩/桌游约会',
+      location: '周日下午 · 主机体验馆 / 桌游猫咖实景并肩',
+      atmosphere: '把线上队友默契带到现实并肩互动，松弛有趣且便于观察他的真实细节',
+      recommendedStageId: 'offline_date',
+      summary: '你们约好线下主机馆并肩打《{{coopGame}}》，玩得很嗨，傍晚他自然询问你接下来的安排。',
+      coachingTip: '享受轻松互动的同时，大方表达你的偏好与感受，让他在照顾你时有清晰的正向反馈。',
+      contextTemplate:
+        '【情景剧本 · 线下约会 · 线上队友线下并肩】你们把线上《{{coopGame}}》队友默契搬到了线下主机体验馆，刚并肩配合打完一大关，笑得特别开心。傍晚五点半准备去吃晚饭，他边收拾东西边问你。',
+      openingMessageTemplate:
+        '线下坐一起打《{{coopGame}}》比连麦开心多了哈哈，刚才你抢过手柄救场那一下帅呆了！我看时间差不多到饭点了，附近有家口碑不错的日料和一家川菜小馆，你今晚更想吃哪种口味？',
+      initialMood: '开心细心 · 尊重你的选择',
+    },
+    {
+      id: 'f_post_date_afterglow',
+      title: '约会散场返程余温',
+      shortTitle: '约后返程升温',
+      location: '周六晚十点 · 首次线下约会结束各自到家',
+      atmosphere: '约会后的黄金余温期，自然表达真实感受并看对方是否主动推进下一步',
+      recommendedStageId: 'offline_date',
+      summary: '首次见面气氛很好，各自到家后他第一时间发来消息表达开心并隐约试探下次。',
+      coachingTip: '如果对今天满意，可以大方点出一个让你觉得舒服的细节，既给足鼓励又保持从容节奏。',
+      contextTemplate:
+        '【情景剧本 · 线下约会 · 约会散场返程余温】周六晚上十点，你们结束了第一次线下约会（逛展加吃晚饭）。他确认你安全打车离开后，刚回到家也立刻发来微信。',
+      openingMessageTemplate:
+        '我也刚进家门！今天一下午过得太快了，本来出门前我还偷偷紧张怕现实里会冷场，结果跟你面对面聊天比在微信上还自在。你回家累不累呀？',
+      initialMood: '回味开心 · 期待下次',
+    },
+
+    // ==================== 阶段 05：稳定磨合 ====================
+    {
       id: 'f_long_distance_video',
       title: '异地恋视频通话',
-      shortTitle: '异地恋视频通话',
+      shortTitle: '异地恋视频安抚',
       location: '工作日夜晚 · 异地出差两周后的睡前消息',
       atmosphere: '忙碌与思念交织，考验安全感表达与互相安抚的温柔智慧',
       recommendedStageId: 'long_term_commitment',
       summary: '确定关系后他临时外派两周，今晚视频刚挂断不久，他发来略显疲惫但惦记你的消息。',
       coachingTip: '不责怪、不委屈压抑；温柔接住他的疲惫，同时清晰坦诚地表达你的想念与下次见面的小期待。',
       contextTemplate:
-        '【情景剧本 · 异地恋视频通话】你们确定恋爱关系后，他因项目出差暂时异地两周。今晚视频时他显得有些累，聊了二十分钟就匆忙挂断去回工作消息，半小时后他发来微信。',
+        '【情景剧本 · 长期磨合 · 异地恋视频通话】你们确定恋爱关系后，他因项目出差暂时异地两周。今晚视频时他显得有些累，聊了二十分钟就匆忙挂断去回工作消息，半小时后他发来微信。',
       openingMessageTemplate:
         '刚把客户那边的急活处理完，想到刚才视频时我状态有点蔫、话也不多，怕你觉得我敷衍。其实这两周每天回酒店最期待的就是跟你打这通视频，就是不太会说黏人的话。',
       initialMood: '疲惫愧疚 · 真诚想念',
@@ -762,10 +1129,25 @@ export const SCENARIO_SCRIPTS_BY_GENDER: Record<UserGender, ScenarioScript[]> = 
       summary: '他期待很久的游戏新赛季本周末开启，而你很想这周末一起出门散步吃顿好吃的。',
       coachingTip: '避开“你去玩吧没关系”式口是心非或指责施压；尊重他爱好，同时大方说出你期待的专属陪伴时间块。',
       contextTemplate:
-        '【情景剧本 · 游戏与陪伴磨合】你们交往半年多，感情稳定。这周末正好是他和朋友约好开荒《{{game}}》新赛季的日子，周五晚上他小心翼翼发消息跟你商量周末安排。',
+        '【情景剧本 · 长期磨合 · 游戏与陪伴磨合】你们交往半年多，感情稳定。这周末正好是他和朋友约好开荒《{{coopGame}}》新赛季的日子，周五晚上他小心翼翼发消息跟你商量周末安排。',
       openingMessageTemplate:
-        '那个……周六白天哥们喊我冲一下《{{game}}》新赛季开荒，但我记得你前两天说想周末出去逛市集吃寿喜烧。我不想顾此失彼，你看周六晚上加周日全天都归你安排行不行？',
+        '那个……周六白天哥们喊我冲一下《{{coopGame}}》新赛季开荒，但我记得你前两天说想周末出去逛市集吃寿喜烧。我不想顾此失彼，你看周六晚上加周日全天都归你安排行不行？',
       initialMood: '小心商量 · 在意你的反应',
+    },
+    {
+      id: 'f_life_teammate_future_talk',
+      title: '人生队友 · 未来规划深谈',
+      shortTitle: '人生队友未来深谈',
+      location: '恋爱一年 · 周日晚散步后的认真对话',
+      atmosphere: '从“一起玩的好队友”走向“过日子的人生队友”，温和而清晰地对齐未来',
+      recommendedStageId: 'long_term_commitment',
+      summary: '交往近一年，他主动聊起明年同城居住、工作节奏和双方生活习惯磨合，想听你的真实底线与期待。',
+      coachingTip: '不必怕谈现实会伤感情；把你最看重的原则、安全感需求和可商量空间坦诚摆出来，共同制定方案。',
+      contextTemplate:
+        '【情景剧本 · 长期磨合 · 人生队友未来深谈】你们稳定交往快一年，感情踏实。周日晚上散完步，他认真地跟你聊起明年换工作/同住规划以及彼此的生活节奏磨合。',
+      openingMessageTemplate:
+        '最近在看明年的工作和租房计划，我发现自己现在做长期决定都会下意识把你算进来。我想认真听听你的想法，如果我们往更稳定的长期关系走，你最看重哪些生活默契，又最担心哪些磨合点呀？',
+      initialMood: '认真踏实 · 对齐未来',
     },
   ],
 };
@@ -774,6 +1156,62 @@ export const SCENARIO_SCRIPTS = SCENARIO_SCRIPTS_BY_GENDER.male;
 
 export function getScenarioScriptsForGender(userGender: UserGender): ScenarioScript[] {
   return SCENARIO_SCRIPTS_BY_GENDER[userGender] ?? SCENARIO_SCRIPTS_BY_GENDER.male;
+}
+
+export function getScenarioScriptsForStage(
+  userGender: UserGender,
+  stageId: TrainingStageId
+): ScenarioScript[] {
+  const all = getScenarioScriptsForGender(userGender);
+  return all.filter((script) => script.recommendedStageId === stageId);
+}
+
+const MULTIPLAYER_GAME_KEYWORDS = [
+  '双人成行',
+  '胡闹厨房',
+  '英雄联盟',
+  'lol',
+  '大乱斗',
+  '瓦罗兰特',
+  '无畏契约',
+  'valorant',
+  'apex',
+  '怪物猎人',
+  '鹅鸭杀',
+  'cs2',
+  'csgo',
+  '王者荣耀',
+  '博德之门',
+  '原神',
+  '光·遇',
+  '光遇',
+  '星露谷',
+  '桌游',
+  '剧本杀',
+  '守望先锋',
+  '永劫无间',
+  '绝地求生',
+  'pubg',
+  'dota',
+  '最终幻想14',
+  'ff14',
+  '魔兽世界',
+  '我的世界',
+  'minecraft',
+  '糖豆人',
+  '泰拉瑞亚',
+  '饥荒',
+  '动森',
+  '动物森友会',
+  '马里奥派对',
+  '马车',
+  '喷射战士',
+  '斯普拉遁',
+];
+
+function isMultiplayerCapableGame(name: string): boolean {
+  const lower = name.toLowerCase();
+  return MULTIPLAYER_GAME_KEYWORDS.some((kw) => lower.includes(kw));
 }
 
 export function resolveScriptOpening(
@@ -788,9 +1226,22 @@ export function resolveScriptOpening(
   );
   const game = sharedGame || persona.favoriteGames[0] || userProfile.favoriteGames[0] || '双人成行';
 
+  const sharedCoopGame = persona.favoriteGames.find(
+    (g) =>
+      isMultiplayerCapableGame(g) &&
+      userProfile.favoriteGames.some((ug) => ug.includes(g) || g.includes(ug))
+  );
+  const personaCoopGame = persona.favoriteGames.find((g) => isMultiplayerCapableGame(g));
+  const userCoopGame = userProfile.favoriteGames.find((g) => isMultiplayerCapableGame(g));
+  const coopGame = sharedCoopGame || personaCoopGame || userCoopGame || '双人成行';
+
   return {
-    context: script.contextTemplate.replace(/\{\{game\}\}/g, game),
-    firstMessage: script.openingMessageTemplate.replace(/\{\{game\}\}/g, game),
+    context: script.contextTemplate
+      .replace(/\{\{coopGame\}\}/g, coopGame)
+      .replace(/\{\{game\}\}/g, game),
+    firstMessage: script.openingMessageTemplate
+      .replace(/\{\{coopGame\}\}/g, coopGame)
+      .replace(/\{\{game\}\}/g, game),
     moodLabel: script.initialMood,
   };
 }
