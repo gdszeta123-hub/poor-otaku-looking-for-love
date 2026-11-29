@@ -127,6 +127,7 @@ function buildSelfClonedOfflineHtml(
   customFilename?: string
 ): OfflineHtmlPackageResult {
   const clonedDoc = document.documentElement.cloneNode(true) as HTMLElement;
+  clonedDoc.classList.remove('arena-focus-mode');
   const rootEl = clonedDoc.querySelector('#root');
   if (rootEl) {
     rootEl.innerHTML = '';

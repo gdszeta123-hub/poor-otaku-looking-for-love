@@ -5,6 +5,11 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { defineConfig, type Plugin } from 'vite';
+import {
+  buildOfflineLoaderHeadStyle,
+  buildOfflineLoaderOverlayMarkup,
+  buildProgressivePayloadAndRunner,
+} from './scripts/offlineLoadingShell.ts';
 
 const VIRTUAL_SKILL_ID = 'virtual:embedded-goutoujunshi';
 const RESOLVED_VIRTUAL_SKILL_ID = '\0' + VIRTUAL_SKILL_ID;
@@ -135,7 +140,9 @@ function iosSingleFilePlugin(rootDir: string): Plugin {
       }
       return null;
     },
-    generateBundle(_options, bundle) {
+    generateBundle: {
+      order: 'post',
+      handler(_options, bundle) {
       let jsCode = '';
       let cssCode = '';
 
@@ -159,9 +166,24 @@ function iosSingleFilePlugin(rootDir: string): Plugin {
         faviconHref = `data:image/svg+xml;base64,${svgBase64}`;
       }
 
-      // Escape </script> sequences safely inside inline classic script
-      const safeJs = jsCode.replace(/<\/script>/gi, '<\\/script>');
-      const safeCss = cssCode.replace(/<\/style>/gi, '<\\/style>');
+      const loaderHeadStyle = buildOfflineLoaderHeadStyle();
+      const loaderOverlayMarkup = buildOfflineLoaderOverlayMarkup('iOS 单文件离线包');
+      const progressivePayloads = buildProgressivePayloadAndRunner(
+        cssCode
+          ? [{ name: 'bundle.css', content: cssCode, bytes: Buffer.byteLength(cssCode, 'utf-8') }]
+          : [],
+        jsCode
+          ? [
+              {
+                name: 'bundle.js',
+                content: jsCode,
+                bytes: Buffer.byteLength(jsCode, 'utf-8'),
+                isModule: false,
+              },
+            ]
+          : [],
+        { variantLabel: 'iOS 单文件离线包', jsChunkCount: 8 }
+      );
 
       const finalHtml = `<!doctype html>
 <html lang="zh-CN">
@@ -174,12 +196,13 @@ function iosSingleFilePlugin(rootDir: string): Plugin {
     <meta name="apple-mobile-web-app-title" content="同频演练室" />
     ${faviconHref ? `<link rel="icon" type="image/svg+xml" href="${faviconHref}" />` : ''}
     <title>同频演练室（iOS 单文件离线包）</title>
-    <style>${safeCss}</style>
+    ${loaderHeadStyle}
   </head>
   <body class="bg-[#F7F8FA] text-[#111827] antialiased selection:bg-[#2554C7]/15 selection:text-[#1D429E]">
+    ${loaderOverlayMarkup}
     <div id="root"></div>
     <!-- TONGPIN_OFFLINE_SEED_SLOT -->
-    <script>${safeJs}</script>
+    ${progressivePayloads}
   </body>
 </html>
 `;
@@ -189,6 +212,7 @@ function iosSingleFilePlugin(rootDir: string): Plugin {
         fileName: 'tongpin-ios-offline.html',
         source: finalHtml,
       });
+      },
     },
   };
 }

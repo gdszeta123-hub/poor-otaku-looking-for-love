@@ -212,7 +212,10 @@ export function ApiConfigStudio({
   }, []);
 
   // One-click on-demand model catalog state (never auto-fetches until user clicks)
-  const deriveInitialPlatform = (cfg: RuntimeApiConfig): ModelCatalogTarget => {
+  const deriveInitialPlatform = (
+    cfg: RuntimeApiConfig,
+    secrets: ServerSecretStatus | null
+  ): ModelCatalogTarget => {
     if (cfg.defaultEngine === 'gemini-4-hydrogen' || cfg.defaultEngine === 'gemini-3.1-flash-lite') {
       return 'gemini';
     }
@@ -225,11 +228,32 @@ export function ApiConfigStudio({
         return cfg.compatProviderId;
       }
     }
+    if (secrets) {
+      if (secrets.deepseekKeyConfigured) return 'deepseek';
+      if (secrets.geminiKeyConfigured) return 'gemini';
+      if (secrets.openaiCompatKeyConfigured) {
+        if (
+          cfg.compatProviderId === 'openai' ||
+          cfg.compatProviderId === 'anthropic' ||
+          cfg.compatProviderId === 'doubao'
+        ) {
+          return cfg.compatProviderId;
+        }
+        return 'openai';
+      }
+    }
+    if (
+      cfg.compatProviderId === 'openai' ||
+      cfg.compatProviderId === 'anthropic' ||
+      cfg.compatProviderId === 'doubao'
+    ) {
+      return cfg.compatProviderId;
+    }
     return 'deepseek';
   };
 
   const [selectedPlatform, setSelectedPlatform] = useState<ModelCatalogTarget>(() =>
-    deriveInitialPlatform(runtimeConfig)
+    deriveInitialPlatform(runtimeConfig, secretStatus)
   );
   const [compatModelsByPlatform, setCompatModelsByPlatform] = useState<
     Record<'openai' | 'anthropic' | 'doubao', string>
@@ -291,7 +315,7 @@ export function ApiConfigStudio({
 
   useEffect(() => {
     setDraft(runtimeConfig);
-    setSelectedPlatform(deriveInitialPlatform(runtimeConfig));
+    setSelectedPlatform(deriveInitialPlatform(runtimeConfig, secretStatus));
     if (
       runtimeConfig.compatProviderId === 'openai' ||
       runtimeConfig.compatProviderId === 'anthropic' ||
@@ -302,7 +326,7 @@ export function ApiConfigStudio({
         [runtimeConfig.compatProviderId]: runtimeConfig.compatModel,
       }));
     }
-  }, [runtimeConfig]);
+  }, [runtimeConfig, secretStatus]);
 
   const handleOneClickPullModels = useCallback(
     async (target: ModelCatalogTarget, forceRefresh = true) => {

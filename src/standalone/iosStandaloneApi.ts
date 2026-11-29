@@ -8,8 +8,16 @@ import {
   upsertSyncedHobbyEntries,
 } from '../../server/hobbyFactBase';
 import { getToneStyleOption } from '../data/presets';
+import {
+  formatPersonaTraitsForPrompt,
+  getPersonalityTrait,
+  inferTraitsFromPersona,
+  resolvePersonaTraits,
+  sanitizeTraitIds,
+} from '../data/personalityTraits';
 import type {
   ApiEngineId,
+  AwkwardRecoveryOption,
   ChatMessage,
   CoachAnalysis,
   CompatProviderPreset,
@@ -19,6 +27,8 @@ import type {
   HobbyKnowledgeModeType,
   LiveModelCatalogResult,
   ModelCatalogTarget,
+  OfflineBodyLanguageFeedback,
+  OfflineDistanceSignal,
   Persona,
   ProfileDiagnosis,
   RandomEventTwist,
@@ -29,8 +39,13 @@ import type {
   SmartIcebreakerSuggestion,
   ToneStyleId,
   TrainingStageId,
+  TraitFeedbackPolarity,
+  TraitTriggerFeedback,
   UserProfile,
+  WebIntelCategory,
+  WebIntelCurateReport,
   WebIntelItem,
+  WebIntelSource,
 } from '../types/training';
 
 export type IosConnectionMode = 'direct' | 'lan_proxy';
@@ -260,6 +275,12 @@ const COMPAT_PROVIDER_PRESETS: CompatProviderPreset[] = [
 ];
 
 const STAGE_SKILL_ROUTING: Record<TrainingStageId, string[]> = {
+  stranger_approach: [
+    'SKILL.md',
+    'references/knowledge/06-吸引约会与关系启动.md',
+    'references/practical/场景感、松弛感与社交校准：从接话到关系推进.md',
+    'references/practical/主动表达、第一次见面与自然接触.md',
+  ],
   icebreaker: [
     'SKILL.md',
     'references/knowledge/06-吸引约会与关系启动.md',
@@ -494,10 +515,10 @@ async function callDirectLlmJson(
       return { rawText: text, usedModel: model, sources: sources.slice(0, 5) };
     }
 
-    // OpenAI-compatible chat/completions (DeepSeek, OpenRouter, SiliconFlow, OpenAI, Custom)
+    // OpenAI-compatible chat/completions (DeepSeek, OpenRouter, SiliconFlow, OpenAI, Doubao /api/v3, Custom)
     const chatUrl = baseUrl.endsWith('/chat/completions')
       ? baseUrl
-      : baseUrl.endsWith('/v1')
+      : /\/v\d+$/i.test(baseUrl)
         ? `${baseUrl}/chat/completions`
         : `${baseUrl}/v1/chat/completions`;
 
@@ -856,6 +877,12 @@ ${hobbyCtx}
       const difficultyBoost = Boolean(body.difficultyBoost);
       const activeTwist = body.activeTwist as RandomEventTwist | null;
       const activeScript = body.activeScript as { title?: string; summary?: string } | null;
+      const replyTo = body.replyTo as { senderName?: string; textPreview?: string } | null;
+      const userMessageType =
+        body.userMessageType === 'sticker' || body.userMessageType === 'voice'
+          ? (body.userMessageType as 'sticker' | 'voice')
+          : 'text';
+      const wasDoubleTextDuringBusy = Boolean(body.wasDoubleTextDuringBusy);
       const intel = summarizeIntel(body.intelItems as WebIntelItem[] | undefined);
       const skill = loadEmbeddedStageSkillContext(stageId, body.activeSkillPaths as string[] | undefined);
       const hobbyCtx = await buildVerifiedHobbyContext({
@@ -867,15 +894,41 @@ ${hobbyCtx}
         customKnowledgeEntries: body.customHobbyKnowledge as HobbyKnowledgeEntry[] | undefined,
       });
       const g = buildGenderCopy(userProfile);
+      const activeTraits = resolvePersonaTraits(persona);
+      const traitsPromptBlock = formatPersonaTraitsForPrompt(persona);
 
       const historyText = history
         .slice(-14)
         .map((m) => `${m.role === 'user' ? userProfile.nickname : m.role === 'persona' ? persona.name : '系统'}：${m.text}`)
         .join('\n');
 
+      const isStrangerApproach = stageId === 'stranger_approach';
+      const offlineApproachPhase =
+        body.offlineApproachPhase === 'observe' ||
+        body.offlineApproachPhase === 'initiate' ||
+        body.offlineApproachPhase === 'exit'
+          ? body.offlineApproachPhase
+          : undefined;
       const { rawText, usedModel } = await callDirectLlmJson(rawFetch, {
-        systemInstruction: `你同时承担两个角色：1) 高度拟真的${g.targetRole}模拟对象「${persona.name}」，用真实微信口语（1-3句，绝不油腻、不播音腔）自然回复；2) 温和务实的「狗头军师」恋爱沟通教练，给出逐轮五维评分与3条可直接发送的改写示范。严格只输出合法 JSON 对象。`,
+        systemInstruction: isStrangerApproach
+          ? `你同时承担两个角色：1) 身处漫展/游戏展/聚会等线下活动现场、与用户完全素不相识的${g.targetRole}模拟对象「${persona.name}」，严格体现其性格标签（${activeTraits.map((t) => t.label).join('、')}），用真实面对面口语和简短括号动作自然回应（绝不写成微信打字或发表情包）；2) 温和务实的「狗头军师」恋爱沟通教练，重点评估线下搭讪分寸感、三阶段流程（环境观察/话题启动/礼貌撤离）与自然过渡加微信时机，给出五维评分与3条改写示范。严格只输出合法 JSON 对象。`
+          : `你同时承担两个角色：1) 高度拟真的${g.targetRole}模拟对象「${persona.name}」，严格体现其性格标签（${activeTraits.map((t) => t.label).join('、')}），用真实微信口语（拆成1-3条自然短气泡，绝不油腻、不播音腔）自然回复；2) 温和务实的「狗头军师」恋爱沟通教练，给出逐轮五维评分与3条可直接发送的改写示范。严格只输出合法 JSON 对象。`,
         userPrompt: `【当前演练阶段】${stageName}（目标：${stageObjective}）
+${
+  isStrangerApproach
+    ? `【特别阶段 00 · 线下陌生搭讪（子流程：${
+        offlineApproachPhase === 'exit'
+          ? '03. 礼貌撤离——重点评估收尾是否体面、留联是否低压力'
+          : offlineApproachPhase === 'observe'
+            ? '01. 环境观察后的首次破冰'
+            : '02. 话题启动'
+      }）】你们此刻素不相识、正面对面身处漫展/线下活动现场，尚未加微信。${
+        g.isFemaleUser
+          ? '女生版：男方保持礼貌边界与自然回应。'
+          : '男生版：男生主动搭讪，女生保持正常陌生人防线，感受真诚松弛与舒适距离后再逐步放松。'
+      }`
+    : ''
+}
 ${activeScript?.title ? `【当前情景剧本】${activeScript.title}：${activeScript.summary || ''}` : ''}
 ${activeTwist ? `【当前突发事件考验】${activeTwist.title}：${activeTwist.description}` : ''}
 ${difficultyBoost ? '【难度增强模式已开启】请让对方更慢热、更有边界感，不轻易给高好感，要求用户表达更真诚有细节。' : ''}
@@ -886,6 +939,8 @@ ${difficultyBoost ? '【难度增强模式已开启】请让对方更慢热、�
 加分点：${(persona.turnOns || []).join('、')}；雷区：${(persona.turnOffs || []).join('、')}
 当前好感度：${currentAffinity}/100
 
+${traitsPromptBlock}
+
 ${hobbyCtx}
 【情报参考】${intel.text}
 【狗头军师方法论参考】
@@ -894,14 +949,42 @@ ${skill.contextText}
 【历史对话】
 ${historyText}
 【用户本轮最新消息】
-${userProfile.nickname}：${userMessage}
+${replyTo?.textPreview ? `[引用回复了「${replyTo.senderName || ''}」的消息：「${replyTo.textPreview}」]\n` : ''}${userMessageType === 'sticker' ? '[表情包] ' : userMessageType === 'voice' ? '[语音消息] ' : ''}${userProfile.nickname}：${userMessage}${wasDoubleTextDuringBusy ? '\n（提示：对方刚才处于已读但忙碌状态，用户又追发了这条消息）' : ''}
 
-严格输出 JSON（所有字段必填）：
+严格输出 JSON（所有字段必填，选填项无则留空字符串或 false）：
 {
-  "personaReply": "角色自然微信回复（1-3句）",
+  "personaReply": "角色自然微信回复完整文本（1-3句）",
+  "personaReplyBubbles": ["短气泡1", "短气泡2（可选）"],
+  "recalledDraft": "",
+  "sendAsVoice": false,
+  "personaStickerId": "",
+  "replyDelayStyle": "normal",
+  "busyReason": "",
   "innerThought": "角色此刻真实内心OS（1-2句）",
   "moodLabel": "4-6字情绪标签",
   "affinityDelta": 3,
+  "traitFeedback": {
+    "traitId": "${activeTraits[0]?.id || 'warm_healer'}",
+    "polarity": "resonated",
+    "alignmentScore": 78,
+    "triggerTitle": "口硬心软 · 傲娇破防",
+    "feedbackEffect": "结合用户语气，说明触发了该性格标签怎样的专属交互反馈",
+    "userToneRead": "松弛接梗带夸奖",
+    "bonusAffinityDelta": 2
+  },${
+    isStrangerApproach
+      ? `
+  "offlineBodyLanguage": {
+    "postureCue": "对方此刻可观察到的站姿/眼神/距离微动作（1句）",
+    "distanceSignal": "open 或 cautious 或 retreating",
+    "socialComfort": 64,
+    "suggestedBodyCue": "给用户下一句的1句具体站位、距离或眼神微提示",
+    "awkwardRecoveryOptions": [
+      {"branchLabel":"轻声降压","situation":"对方略显犹豫","postureTip":"身体微侧让出空间","line":"可直接说出的自然解围话","whyItWorks":"简短原理"}
+    ]
+  },`
+      : ''
+  }
   "coachAnalysis": {
     "empathyCheck": "先肯定或接住用户本轮意图",
     "highlight": "做得好的具体细节",
@@ -925,9 +1008,31 @@ ${userProfile.nickname}：${userMessage}
 
       const parsed = JSON.parse(extractJsonBlock(rawText)) as {
         personaReply: string;
+        personaReplyBubbles?: string[];
+        recalledDraft?: string;
+        sendAsVoice?: boolean;
+        personaStickerId?: string;
+        replyDelayStyle?: string;
+        busyReason?: string;
         innerThought: string;
         moodLabel: string;
         affinityDelta: number;
+        traitFeedback?: {
+          traitId?: string;
+          polarity?: string;
+          alignmentScore?: number;
+          triggerTitle?: string;
+          feedbackEffect?: string;
+          userToneRead?: string;
+          bonusAffinityDelta?: number;
+        };
+        offlineBodyLanguage?: {
+          postureCue?: string;
+          distanceSignal?: string;
+          socialComfort?: number;
+          suggestedBodyCue?: string;
+          awkwardRecoveryOptions?: Partial<AwkwardRecoveryOption>[];
+        };
         coachAnalysis: Omit<CoachAnalysis, 'citedSkillDocs' | 'citedIntelTopics'>;
       };
       const clamp = (v: unknown, fb = 65) =>
@@ -939,13 +1044,179 @@ ${userProfile.nickname}：${userMessage}
       const sig = validSignals.includes(parsed.coachAnalysis?.reciprocitySignal as (typeof validSignals)[number])
         ? parsed.coachAnalysis.reciprocitySignal
         : '平稳试探';
+      const bubbles = Array.isArray(parsed.personaReplyBubbles)
+        ? parsed.personaReplyBubbles.map((s) => String(s || '').trim()).filter(Boolean).slice(0, 3)
+        : [];
+      const finalReply = parsed.personaReply || bubbles.join(' ') || '嗯嗯，刚看到消息，你继续说呀～';
+      const delayStyle = isStrangerApproach
+        ? 'instant'
+        : parsed.replyDelayStyle === 'instant' || parsed.replyDelayStyle === 'busy_pause'
+          ? parsed.replyDelayStyle
+          : 'normal';
+
+      let normalizedTraitFeedback: TraitTriggerFeedback | undefined;
+      if (activeTraits.length > 0) {
+        const rawTf = parsed.traitFeedback;
+        const matchedTrait =
+          activeTraits.find((t) => t.id === rawTf?.traitId) ??
+          getPersonalityTrait(rawTf?.traitId) ??
+          activeTraits[0];
+        const score = clamp(rawTf?.alignmentScore, delta >= 3 ? 80 : delta <= -2 ? 34 : 62);
+        const polarity: TraitFeedbackPolarity =
+          rawTf?.polarity === 'resonated' || rawTf?.polarity === 'clashed' || rawTf?.polarity === 'neutral'
+            ? rawTf.polarity
+            : score >= 75
+              ? 'resonated'
+              : score <= 42
+                ? 'clashed'
+                : 'neutral';
+        const rawBonus = Number(rawTf?.bonusAffinityDelta);
+        const bonusAffinityDelta = Number.isFinite(rawBonus)
+          ? Math.max(-3, Math.min(3, Math.round(rawBonus)))
+          : polarity === 'resonated'
+            ? 2
+            : polarity === 'clashed'
+              ? -2
+              : 0;
+        normalizedTraitFeedback = {
+          traitId: matchedTrait.id,
+          traitLabel: matchedTrait.label,
+          polarity,
+          alignmentScore: score,
+          triggerTitle:
+            typeof rawTf?.triggerTitle === 'string' && rawTf.triggerTitle.trim()
+              ? rawTf.triggerTitle.trim().slice(0, 24)
+              : polarity === 'resonated'
+                ? `${matchedTrait.label}属性契合`
+                : polarity === 'clashed'
+                  ? `${matchedTrait.label}防线触发`
+                  : `${matchedTrait.label}平稳观察`,
+          feedbackEffect:
+            typeof rawTf?.feedbackEffect === 'string' && rawTf.feedbackEffect.trim()
+              ? rawTf.feedbackEffect.trim().slice(0, 120)
+              : polarity === 'resonated'
+                ? matchedTrait.resonantReactionHint
+                : polarity === 'clashed'
+                  ? matchedTrait.clashReactionHint
+                  : `当前语气处于${matchedTrait.label}观察区间，建议贴近「${matchedTrait.resonantTones}」。`,
+          userToneRead:
+            typeof rawTf?.userToneRead === 'string' && rawTf.userToneRead.trim()
+              ? rawTf.userToneRead.trim().slice(0, 30)
+              : '自然日常交流',
+          bonusAffinityDelta,
+        };
+      }
+
+      let normalizedOfflineBodyLanguage: OfflineBodyLanguageFeedback | undefined;
+      if (isStrangerApproach) {
+        const rawObl = parsed.offlineBodyLanguage;
+        const distanceSignal: OfflineDistanceSignal =
+          rawObl?.distanceSignal === 'open' ||
+          rawObl?.distanceSignal === 'cautious' ||
+          rawObl?.distanceSignal === 'retreating'
+            ? rawObl.distanceSignal
+            : delta >= 3 || newAffinity >= 42
+              ? 'open'
+              : delta <= -2 || newAffinity <= 22
+                ? 'retreating'
+                : 'cautious';
+        const defaultComfort =
+          distanceSignal === 'open'
+            ? Math.max(68, Math.min(92, newAffinity + 32))
+            : distanceSignal === 'retreating'
+              ? Math.max(18, Math.min(44, newAffinity + 8))
+              : Math.max(46, Math.min(68, newAffinity + 22));
+        const socialComfort = clamp(rawObl?.socialComfort, defaultComfort);
+        const parsedRecovery: AwkwardRecoveryOption[] = Array.isArray(rawObl?.awkwardRecoveryOptions)
+          ? rawObl.awkwardRecoveryOptions
+              .filter((item): item is Partial<AwkwardRecoveryOption> => Boolean(item && typeof item.line === 'string' && item.line.trim()))
+              .slice(0, 2)
+              .map((item, idx) => ({
+                branchLabel: item.branchLabel?.trim().slice(0, 16) || (idx === 0 ? '轻声降压' : '体面收尾'),
+                situation: item.situation?.trim().slice(0, 32) || '现场氛围略僵或对方犹豫',
+                postureTip:
+                  item.postureTip?.trim().slice(0, 90) ||
+                  '略微退后半步、眼神柔和放轻松，用身体语言表明绝不打扰。',
+                line: item.line!.trim().slice(0, 110),
+                whyItWorks:
+                  item.whyItWorks?.trim().slice(0, 90) ||
+                  '主动释放退出台阶，先消除压迫感再观察对方是否愿意继续聊。',
+              }))
+          : [];
+        const awkwardRecoveryOptions =
+          parsedRecovery.length > 0
+            ? parsedRecovery
+            : distanceSignal !== 'open' || delta <= 0 || socialComfort < 60
+              ? [
+                  {
+                    branchLabel: '轻松自嘲降压',
+                    situation: '对方略带戒备或接话偏短',
+                    postureTip: '身体略侧开留出通行空间，眼神短暂移回展台或桌面，语气放轻。',
+                    line: '哈哈不好意思突然搭话可能有点突兀，我纯属看到同好没忍住多嘴一句，你慢慢看就好。',
+                    whyItWorks: '主动先给台阶降低压迫感，常常能让对方卸下防备、反而更自然接话。',
+                  },
+                  {
+                    branchLabel: '体面撤退留余地',
+                    situation: '对方暂无深聊意愿或准备离开',
+                    postureTip: '微笑轻轻点头，顺势后退半步并自然转身，绝不追问或僵持。',
+                    line: '那我不打扰你继续逛啦，祝你今天玩得开心、都能蹲到喜欢的周边！',
+                    whyItWorks: '见好就收展现高分寸感，既尊重对方边界也保住自己的松弛体面。',
+                  },
+                ]
+              : [];
+        normalizedOfflineBodyLanguage = {
+          postureCue:
+            typeof rawObl?.postureCue === 'string' && rawObl.postureCue.trim()
+              ? rawObl.postureCue.trim().slice(0, 110)
+              : distanceSignal === 'open'
+                ? '对方肩膀微微放松并朝向你，眼神自然停留在话题上，情绪舒展。'
+                : distanceSignal === 'retreating'
+                  ? '对方脚步略微往外侧错开半步，视线落回手机或货架，明显在收紧边界。'
+                  : '对方保持一臂礼貌安全距离，带着客气微笑，仍在观察你的分寸感。',
+          distanceSignal,
+          socialComfort,
+          suggestedBodyCue:
+            typeof rawObl?.suggestedBodyCue === 'string' && rawObl.suggestedBodyCue.trim()
+              ? rawObl.suggestedBodyCue.trim().slice(0, 110)
+              : distanceSignal === 'open'
+                ? '保持侧身 45° 和舒适半臂以上距离，微笑自然接话即可，别急着掏手机。'
+                : distanceSignal === 'retreating'
+                  ? '立刻后退半步收起推进姿态，先给足退出台阶，绝不拦路或追问。'
+                  : '身体微侧留出通道、眼神柔和别紧盯，顺着眼前场景轻聊一两句再看反应。',
+          ...(awkwardRecoveryOptions.length > 0 ? { awkwardRecoveryOptions } : {}),
+        };
+      }
 
       return jsonResponse({
-        personaReply: parsed.personaReply || '嗯嗯，刚看到消息，你继续说呀～',
+        personaReply: finalReply,
+        personaReplyBubbles: bubbles.length > 0 ? bubbles : [finalReply],
+        recalledDraft:
+          !isStrangerApproach &&
+          typeof parsed.recalledDraft === 'string' &&
+          parsed.recalledDraft.trim().length >= 2
+            ? parsed.recalledDraft.trim().slice(0, 80)
+            : undefined,
+        sendAsVoice: isStrangerApproach ? false : Boolean(parsed.sendAsVoice),
+        personaStickerId:
+          !isStrangerApproach &&
+          typeof parsed.personaStickerId === 'string' &&
+          parsed.personaStickerId.trim()
+            ? parsed.personaStickerId.trim()
+            : undefined,
+        replyDelayStyle: delayStyle,
+        busyReason:
+          !isStrangerApproach &&
+          delayStyle === 'busy_pause' &&
+          typeof parsed.busyReason === 'string' &&
+          parsed.busyReason.trim()
+            ? parsed.busyReason.trim().slice(0, 40)
+            : undefined,
         innerThought: parsed.innerThought || '感觉聊得还算自然，可以再看看接下来的节奏。',
         moodLabel: parsed.moodLabel || '平静好奇',
         affinityDelta: delta,
         newAffinity,
+        traitFeedback: normalizedTraitFeedback,
+        offlineBodyLanguage: normalizedOfflineBodyLanguage,
         coachAnalysis: {
           empathyCheck: parsed.coachAnalysis?.empathyCheck || '本轮互动意图自然，保持松弛节奏。',
           highlight: parsed.coachAnalysis?.highlight || '回应了对方当下话题，没有强行查户口。',
@@ -1012,7 +1283,9 @@ ${userProfile.nickname}：${userMessage}
     if (pathname === '/api/chat/icebreakers' && method === 'POST') {
       const userProfile = body.userProfile as UserProfile;
       const persona = body.persona as Persona;
+      const stageId = (body.stageId as TrainingStageId) || 'icebreaker';
       const stageName = (body.stageName as string) || '阶段一：同好破冰';
+      const isStrangerApproach = stageId === 'stranger_approach';
       const openingMessage = typeof body.openingMessage === 'string' ? body.openingMessage : '';
       const intel = summarizeIntel(body.intelItems as WebIntelItem[] | undefined);
       const matchedGames = (persona.favoriteGames || []).filter((g) => (userProfile.favoriteGames || []).includes(g));
@@ -1024,14 +1297,32 @@ ${userProfile.nickname}：${userMessage}
       });
 
       const { rawText, usedModel } = await callDirectLlmJson(rawFetch, {
-        systemInstruction: '你是自然破冰顾问，结合双方游戏/兴趣和当前开场白给出3条自然不尬的微信破冰开场。严格只输出合法 JSON。',
-        userPrompt: `阶段：${stageName}\n对象：${persona.name}（喜欢：${(persona.favoriteGames || []).join('、')} / ${(persona.otherInterests || []).join('、')}）\n开场消息：${openingMessage}\n${hobbyCtx}\n情报：${intel.text}
+        systemInstruction: isStrangerApproach
+          ? '你是线下陌生搭讪顾问，结合漫展/游戏展/聚会等线下场景和对方周边/同好细节给出3条自然、低压力、不油腻的面对面开口搭话示范及配套肢体提示（绝不第一句硬要微信）。严格只输出合法 JSON。'
+          : '你是自然破冰顾问，结合双方游戏/兴趣和当前开场白给出3条自然不尬的微信破冰开场。严格只输出合法 JSON。',
+        userPrompt: `阶段：${stageName}\n对象：${persona.name}（喜欢：${(persona.favoriteGames || []).join('、')} / ${(persona.otherInterests || []).join('、')}）\n开场情境/消息：${openingMessage}\n${hobbyCtx}\n情报：${intel.text}
 返回 JSON：
-{"suggestions":[{"angleLabel":"同好共鸣","gameHook":"《游戏/兴趣》","text":"破冰话术","whyItFits":"适配原因","citedIntelTopic":""}]}`,
+{"suggestions":[{"angleLabel":"${isStrangerApproach ? '借物切入' : '同好共鸣'}","gameHook":"《游戏/兴趣》","text":"破冰话术","whyItFits":"适配原因","citedIntelTopic":""${isStrangerApproach ? ',"bodyLanguageTip":"14-32字站位角度/距离/眼神微提示"' : ''}}]}`,
       });
       const parsed = JSON.parse(extractJsonBlock(rawText)) as { suggestions?: SmartIcebreakerSuggestion[] };
+      const defaultBodyTips = [
+        '斜侧 45° 保持一臂安全距离，视线先落向周边/展品再自然抬头微笑开口。',
+        '放松肩膀不挡通道，语速放慢、音量轻一格，说完顺势留出半秒停顿空间。',
+        '保持自然开放姿态，不掏手机催扫，用轻松口吻开启对话。',
+      ];
+      const cleanedSuggestions = (parsed.suggestions || []).slice(0, 3).map((item, idx) => ({
+        ...item,
+        ...(isStrangerApproach
+          ? {
+              bodyLanguageTip:
+                typeof item.bodyLanguageTip === 'string' && item.bodyLanguageTip.trim()
+                  ? item.bodyLanguageTip.trim().slice(0, 68)
+                  : defaultBodyTips[idx] || defaultBodyTips[0],
+            }
+          : {}),
+      }));
       return jsonResponse({
-        suggestions: (parsed.suggestions || []).slice(0, 3),
+        suggestions: cleanedSuggestions,
         matchedGames,
         usedIntelTopics: intel.titles,
         usedModel,
@@ -1049,17 +1340,61 @@ ${userProfile.nickname}：${userMessage}
       const g = buildGenderCopy(userProfile);
 
       if (mode === 'new_opening' && existingPersona) {
+        const scriptInfo =
+          body.activeScript && typeof body.activeScript === 'object'
+            ? (body.activeScript as {
+                title?: string;
+                location?: string;
+                atmosphere?: string;
+                summary?: string;
+                coachingTip?: string;
+              })
+            : null;
+        const prevList = Array.from(
+          new Set([
+            ...(Array.isArray(body.previousOpenings)
+              ? (body.previousOpenings as unknown[]).filter(
+                  (s): s is string => typeof s === 'string' && s.trim().length > 0
+                )
+              : []),
+            ...(typeof body.previousOpening === 'string' && body.previousOpening.trim()
+              ? [body.previousOpening.trim()]
+              : []),
+          ])
+        ).slice(-5);
+        const randomAngles = [
+          '带着刚发生的小乌龙或哭笑不得的吐槽切入',
+          '从当下正在做的一件具体小事随口聊起',
+          '丢出一个带悬念或二选一的小引子',
+          '刚忙完一阵，语气略松弛真实',
+          '带点轻度傲娇或玩笑式调侃切入',
+          '因为看到某个细节/物件/游戏瞬间突然想到对方',
+        ];
+        const pickedAngle = randomAngles[Math.floor(Math.random() * randomAngles.length)];
+        const scriptPrompt = scriptInfo?.title
+          ? `情景剧本：${scriptInfo.title}（地点：${scriptInfo.location || '日常'}；氛围：${scriptInfo.atmosphere || '轻松自然'}；梗概：${scriptInfo.summary || ''}）\n请严格保留该剧本的大背景与氛围，但彻底随机创作全新的具体小插曲与第一句话！`
+          : '自由演练随机情境';
+        const avoidPrompt =
+          prevList.length > 0
+            ? `\n严禁与以下历史开场白雷同：\n${prevList.map((s, i) => `${i + 1}. ${s}`).join('\n')}`
+            : '';
+
+        const isStrangerApproach = stageId === 'stranger_approach';
         const { rawText, usedModel } = await callDirectLlmJson(rawFetch, {
-          systemInstruction: `为模拟对象「${existingPersona.name}」生成一段全新的微信开场场景与第一句消息。严格只输出合法 JSON。`,
-          userPrompt: `阶段：${stageName}\n对象：${existingPersona.name}（${existingPersona.occupation}，喜欢：${(existingPersona.favoriteGames || []).join('、')}）\n返回 JSON：{"context":"2句背景描述","firstMessage":"对象发的自然第一句微信","moodLabel":"4字情绪","scenarioTag":"4字标签"}`,
+          systemInstruction: isStrangerApproach
+            ? g.isFemaleUser
+              ? `为模拟男生「${existingPersona.name}」在漫展/线下场景中生成一段自然、有分寸感的面对面开场搭话（非微信消息）。严格只输出合法 JSON。`
+              : `为模拟女生「${existingPersona.name}」在漫展/线下场景中生成一段纯粹可观察的现场神态与微动作反应（男生版严禁女生主动向用户搭话或开口说话，必须用括号描写其当下动作/神态，等待男生先破冰）。严格只输出合法 JSON。`
+            : `为模拟对象「${existingPersona.name}」在指定情景剧本下随机生成一段全新、自然口语化的开场场景与第一句微信消息（绝不套用固定问候模板）。严格只输出合法 JSON。`,
+          userPrompt: `阶段：${stageName}\n${scriptPrompt}\n随机切入角度：${pickedAngle}${avoidPrompt}\n对象：${existingPersona.name}（${existingPersona.occupation}，性格：${existingPersona.personalitySummary}，沟通风格：${existingPersona.communicationStyle}，喜欢：${(existingPersona.favoriteGames || []).join('、')}）\n返回 JSON：{"context":"1-2句有画面感的全新场景交代","firstMessage":"对象发出的自然第一句微信","moodLabel":"4-6字情绪","scenarioTag":"8字以内变体标签"}`,
         });
         const parsed = JSON.parse(extractJsonBlock(rawText)) as Record<string, string>;
         return jsonResponse({
           stageId,
-          context: parsed.context || `刚和「${existingPersona.name}」聊起最近的游戏近况。`,
-          firstMessage: parsed.firstMessage || '刚打完一把歇会儿，你今晚打算玩什么呀？',
+          context: parsed.context || `刚和「${existingPersona.name}」开启了全新的「${scriptInfo?.title || '日常'}」场景。`,
+          firstMessage: parsed.firstMessage || '刚歇下来缓口气，你这会儿在忙啥呢？',
           moodLabel: parsed.moodLabel || '轻松随性',
-          scenarioTag: parsed.scenarioTag || '随机开场',
+          scenarioTag: parsed.scenarioTag || (scriptInfo?.title ? `${scriptInfo.title} · 新开场` : '随机开场'),
           usedModel,
           fallbackTriggered: false,
         });
@@ -1069,7 +1404,8 @@ ${userProfile.nickname}：${userMessage}
         systemInstruction: `生成一位全新的拟真${g.targetRole}游戏同好盲盒角色（使用自然二次元/游戏圈网名）及当前阶段开场白。严格只输出合法 JSON。`,
         userPrompt: `用户是${g.userRole}（${userProfile.age}岁，${userProfile.city}，常玩：${(userProfile.favoriteGames || []).join('、')}），当前阶段：${stageName}。
 返回 JSON：
-{"name":"网名","age":25,"city":"${userProfile.city}","occupation":"职业","mbti":"INFP","favoriteGames":["游戏1","游戏2"],"otherInterests":["兴趣1","兴趣2"],"personalitySummary":"性格简介","communicationStyle":"聊天风格","turnOns":["加分点1","加分点2"],"turnOffs":["雷区1","雷区2"],"relationshipExpectation":"关系期待","context":"当前开场情景描述","firstMessage":"对方发出的第一句微信","moodLabel":"盲盒初见","scenarioTag":"随机盲盒"}`,
+{"name":"网名","age":25,"city":"${userProfile.city}","occupation":"职业","mbti":"INFP","favoriteGames":["游戏1","游戏2"],"otherInterests":["兴趣1","兴趣2"],"personalitySummary":"性格简介","communicationStyle":"聊天风格","turnOns":["加分点1","加分点2"],"turnOffs":["雷区1","雷区2"],"relationshipExpectation":"关系期待","personalityTraits":["tsundere","witty_banter"],"context":"当前开场情景描述","firstMessage":"对方发出的第一句微信","moodLabel":"盲盒初见","scenarioTag":"随机盲盒"}
+注意：personalityTraits 请从 [tsundere, yujie, socially_anxious, esports_straight, warm_healer, witty_banter, slow_burn, sunshine_extrovert, rational_geek, clingy_soft] 中选 2-3 个最贴合人设的 ID。`,
       });
       const p = JSON.parse(extractJsonBlock(rawText)) as Record<string, unknown>;
       const name = String(p.name || '雾岛晴');
@@ -1098,6 +1434,7 @@ ${userProfile.nickname}：${userMessage}
         difficulty: '中等真实',
         isCustom: true,
         defaultOpenings: {
+          stranger_approach: makeOpening,
           icebreaker: makeOpening,
           shared_interest: makeOpening,
           playful_spark: makeOpening,
@@ -1105,6 +1442,9 @@ ${userProfile.nickname}：${userMessage}
           long_term_commitment: makeOpening,
         },
       };
+      const parsedTraits = sanitizeTraitIds(p.personalityTraits, 3);
+      newPersona.personalityTraits =
+        parsedTraits.length > 0 ? parsedTraits : inferTraitsFromPersona(newPersona);
       return jsonResponse({
         persona: newPersona,
         stageId,
@@ -1214,7 +1554,178 @@ ${userProfile.nickname}：${userMessage}
         learnedAt: new Date().toISOString(),
         enabledInTraining: true,
       };
-      return jsonResponse({ item, usedModel, fallbackTriggered: false });
+      return jsonResponse({ intelItem: item, usedModel, fallbackTriggered: false });
+    }
+
+    // 12b. Smart AI Curation for Web Intel Library (Merge duplicates, prune stale/low-quality, distill & re-classify)
+    if (pathname === '/api/intel/curate' && method === 'POST') {
+      const inputItems = (Array.isArray(body.intelItems) ? (body.intelItems as WebIntelItem[]) : []).slice(0, 24);
+      if (inputItems.length === 0) {
+        return jsonResponse(
+          { error: '当前知识库为空，请先联网学习至少 1 条课题后再执行智能梳理。' },
+          400
+        );
+      }
+
+      const validCategories: WebIntelCategory[] = [
+        '游戏同好热点',
+        '高情商沟通趋势',
+        '约会场景灵感',
+        '长期婚恋洞察',
+        '自定义研习',
+      ];
+      const nowMs = Date.now();
+      const digest = inputItems.map((item, idx) => {
+        const ts = Date.parse(item.learnedAt || '');
+        const ageDays = Number.isFinite(ts)
+          ? Math.max(0, Math.round((nowMs - ts) / (1000 * 60 * 60 * 24)))
+          : 0;
+        return {
+          idx,
+          topic: String(item.topic || '').slice(0, 60),
+          category: item.category,
+          learnedAt: item.learnedAt,
+          ageDays,
+          enabledInTraining: Boolean(item.enabledInTraining),
+          summary: String(item.summary || '').slice(0, 240),
+          keyTakeaways: Array.isArray(item.keyTakeaways) ? item.keyTakeaways.slice(0, 6) : [],
+          conversationHooks: Array.isArray(item.conversationHooks) ? item.conversationHooks.slice(0, 6) : [],
+          avoidMistakes: Array.isArray(item.avoidMistakes) ? item.avoidMistakes.slice(0, 6) : [],
+          sourcesCount: Array.isArray(item.sources) ? item.sources.length : 0,
+        };
+      });
+
+      const { rawText, usedModel } = await callDirectLlmJson(rawFetch, {
+        systemInstruction:
+          '你是「同频演练室」的知识库架构师，负责将重复、过期或低质量的学习卡片自动合并、精简、去冗与重新归类，提升知识库检索效率。只输出合法 JSON 对象。',
+        userPrompt: `当前日期：${new Date().toISOString().slice(0, 10)}。
+请梳理以下 ${digest.length} 条学习卡片（idx = 0..${digest.length - 1}）：
+${JSON.stringify(digest)}
+
+规则：
+1. 重复或主题高度重叠的条目合并为 1 条，在 mergedFromIndices 中列出被合并的原 idx（如 [0, 2]）。
+2. 明显过期或低质量空洞的条目放入 prunedIndices（至少保留 1 条最有价值条目）。
+3. 精简提炼每条的 topic（<=18字）、summary（2句以内）、keyTakeaways（3-4条）、conversationHooks（2-3条）、avoidMistakes（2-3条）。
+4. category 只能从：游戏同好热点、高情商沟通趋势、约会场景灵感、长期婚恋洞察、自定义研习 中选最准确的一项。
+5. actions 请用自然中文直接写课题标题或主题，不要出现 idx 编号或英文字段名。
+
+返回 JSON：
+{"curatedItems":[{"mergedFromIndices":[0],"topic":"精炼标题","category":"游戏同好热点","summary":"精炼摘要","keyTakeaways":["要点1"],"conversationHooks":["话术1"],"avoidMistakes":["避坑1"]}],"prunedIndices":[],"summaryNote":"1句梳理总结","actions":["具体整理动作1"]}`,
+      });
+
+      const parsed = JSON.parse(extractJsonBlock(rawText)) as {
+        curatedItems?: Array<{
+          mergedFromIndices?: unknown;
+          topic?: unknown;
+          category?: unknown;
+          summary?: unknown;
+          keyTakeaways?: unknown;
+          conversationHooks?: unknown;
+          avoidMistakes?: unknown;
+        }>;
+        summaryNote?: unknown;
+        actions?: unknown;
+      };
+
+      const rawCurated = Array.isArray(parsed.curatedItems) ? parsed.curatedItems : [];
+      if (rawCurated.length === 0) {
+        return jsonResponse(
+          { error: '智能梳理未返回有效条目，已保留原有知识库内容，请稍后重试。' },
+          500
+        );
+      }
+
+      const covered = new Set<number>();
+      let mergedCount = 0;
+      let recategorizedCount = 0;
+
+      const cleanList = (raw: unknown, fallback: string[], max: number): string[] => {
+        const list = Array.isArray(raw) ? raw : fallback;
+        const out: string[] = [];
+        const seen = new Set<string>();
+        for (const v of list) {
+          if (typeof v !== 'string') continue;
+          const t = v.trim();
+          if (!t || seen.has(t.toLowerCase())) continue;
+          seen.add(t.toLowerCase());
+          out.push(t);
+          if (out.length >= max) break;
+        }
+        return out.length > 0 ? out : fallback.slice(0, max);
+      };
+
+      const curatedItems: WebIntelItem[] = rawCurated.map((entry, i) => {
+        const validIndices: number[] = [];
+        if (Array.isArray(entry.mergedFromIndices)) {
+          for (const rawIdx of entry.mergedFromIndices) {
+            const idx = Math.trunc(Number(rawIdx));
+            if (Number.isInteger(idx) && idx >= 0 && idx < inputItems.length && !validIndices.includes(idx)) {
+              validIndices.push(idx);
+            }
+          }
+        }
+        validIndices.forEach((idx) => covered.add(idx));
+        if (validIndices.length > 1) mergedCount += validIndices.length - 1;
+
+        const sourceItems = validIndices
+          .map((idx) => inputItems[idx])
+          .sort((a, b) => (Date.parse(b.learnedAt || '') || 0) - (Date.parse(a.learnedAt || '') || 0));
+        const primary = sourceItems[0];
+        const fallbackCat: WebIntelCategory = primary?.category ?? '自定义研习';
+        const nextCat: WebIntelCategory =
+          typeof entry.category === 'string' && validCategories.includes(entry.category as WebIntelCategory)
+            ? (entry.category as WebIntelCategory)
+            : fallbackCat;
+        if (primary && primary.category !== nextCat) recategorizedCount += 1;
+
+        const mergedSources: WebIntelSource[] = [];
+        const seenUri = new Set<string>();
+        for (const s of sourceItems) {
+          for (const src of s.sources || []) {
+            if (!src?.uri || seenUri.has(src.uri)) continue;
+            seenUri.add(src.uri);
+            mergedSources.push(src);
+            if (mergedSources.length >= 6) break;
+          }
+          if (mergedSources.length >= 6) break;
+        }
+
+        return {
+          id: primary?.id || `intel-curated-${Date.now()}-${i}`,
+          topic: ((typeof entry.topic === 'string' && entry.topic.trim()) || primary?.topic || `精选课题 ${i + 1}`).slice(0, 32),
+          category: nextCat,
+          presetId: sourceItems.find((s) => s.presetId)?.presetId,
+          sourceQuery: sourceItems.find((s) => s.sourceQuery)?.sourceQuery,
+          summary: (typeof entry.summary === 'string' && entry.summary.trim()) || primary?.summary || '已完成核心沟通洞察提炼。',
+          keyTakeaways: cleanList(entry.keyTakeaways, sourceItems.flatMap((s) => s.keyTakeaways || []), 4),
+          conversationHooks: cleanList(entry.conversationHooks, sourceItems.flatMap((s) => s.conversationHooks || []), 3),
+          avoidMistakes: cleanList(entry.avoidMistakes, sourceItems.flatMap((s) => s.avoidMistakes || []), 3),
+          sources: mergedSources,
+          learnedAt: primary?.learnedAt || new Date().toISOString(),
+          enabledInTraining: sourceItems.length > 0 ? sourceItems.some((s) => s.enabledInTraining) : true,
+        };
+      });
+
+      curatedItems.sort((a, b) => (Date.parse(b.learnedAt) || 0) - (Date.parse(a.learnedAt) || 0));
+      const prunedCount = Math.max(0, inputItems.length - covered.size);
+      const report: WebIntelCurateReport = {
+        originalCount: inputItems.length,
+        curatedCount: curatedItems.length,
+        mergedCount,
+        prunedCount,
+        recategorizedCount,
+        summaryNote:
+          (typeof parsed.summaryNote === 'string' && parsed.summaryNote.trim()) ||
+          `已完成智能梳理：知识库从 ${inputItems.length} 条优化为 ${curatedItems.length} 条。`,
+        actions: cleanList(
+          parsed.actions,
+          ['已完成知识库条目合并、精简与分类核验。'],
+          6
+        ),
+        curatedAt: new Date().toISOString(),
+      };
+
+      return jsonResponse({ intelItems: curatedItems, report, usedModel, fallbackTriggered: false });
     }
 
     return jsonResponse({ error: `iOS 离线单文件版暂未实现接口：${pathname}` }, 404);

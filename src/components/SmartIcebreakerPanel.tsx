@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
+  Footprints,
   Gamepad2,
   Globe,
   PenLine,
@@ -17,6 +18,7 @@ interface SmartIcebreakerPanelProps {
   isLoading: boolean;
   error: string | null;
   disabled: boolean;
+  isOfflineApproach?: boolean;
   onClose: () => void;
   onRefresh: () => void;
   onFillInput: (text: string) => void;
@@ -33,6 +35,7 @@ export function SmartIcebreakerPanel({
   isLoading,
   error,
   disabled,
+  isOfflineApproach = false,
   onClose,
   onRefresh,
   onFillInput,
@@ -51,13 +54,27 @@ export function SmartIcebreakerPanel({
   const activeMobileSuggestion = suggestions[safeMobileIdx];
 
   return (
-    <div className="px-3 py-2.5 md:px-4 md:py-2.5 bg-[#F8FAFF] border-t border-[#DBEAFE] space-y-2 shrink-0 max-h-[44%] overflow-y-auto">
+    <div
+      className={`px-3 py-2.5 md:px-4 md:py-2.5 border-t space-y-2 shrink-0 max-h-[46%] overflow-y-auto ${
+        isOfflineApproach
+          ? 'bg-[#FFFBF5] border-[#F3DFC1]'
+          : 'bg-[#F8FAFF] border-[#DBEAFE]'
+      }`}
+    >
       {/* Compact Single-Row Drawer Header */}
       <div className="flex items-center justify-between gap-2">
         <div className="min-w-0 flex-1 flex items-center gap-1.5 text-xs">
-          <Gamepad2 className="w-3.5 h-3.5 text-[#2554C7] shrink-0" />
-          <span className="font-semibold text-[#1D429E] whitespace-nowrap shrink-0">
-            智能破冰语
+          {isOfflineApproach ? (
+            <Footprints className="w-3.5 h-3.5 text-[#B45309] shrink-0" />
+          ) : (
+            <Gamepad2 className="w-3.5 h-3.5 text-[#2554C7] shrink-0" />
+          )}
+          <span
+            className={`font-semibold whitespace-nowrap shrink-0 ${
+              isOfflineApproach ? 'text-[#92400E]' : 'text-[#1D429E]'
+            }`}
+          >
+            {isOfflineApproach ? '现场开场白 · 含肢体提示' : '智能破冰语'}
           </span>
           <span aria-hidden="true" className="hidden sm:inline text-[#94A3B8] shrink-0">
             ·
@@ -86,7 +103,11 @@ export function SmartIcebreakerPanel({
             type="button"
             onClick={onRefresh}
             disabled={isLoading || disabled}
-            className="inline-flex items-center justify-center gap-1 px-2 py-1 text-[11px] font-medium text-[#1D429E] bg-white border border-[#D0DCF4] hover:border-[#2554C7] hover:bg-[#EEF3FC] disabled:opacity-50 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className={`inline-flex items-center justify-center gap-1 px-2 py-1 text-[11px] font-medium bg-white border disabled:opacity-50 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              isOfflineApproach
+                ? 'text-[#92400E] border-[#EEDBC0] hover:border-[#B45309] hover:bg-[#FFF7EA]'
+                : 'text-[#1D429E] border-[#D0DCF4] hover:border-[#2554C7] hover:bg-[#EEF3FC]'
+            }`}
           >
             <RefreshCw className={`w-3 h-3 ${isLoading ? 'animate-spin' : ''}`} />
             <span>{isLoading ? '生成中' : '换一批'}</span>
@@ -95,8 +116,8 @@ export function SmartIcebreakerPanel({
             type="button"
             onClick={onClose}
             className="inline-flex items-center justify-center w-7 h-7 text-[#64748B] hover:text-[#111827] hover:bg-white rounded-md transition-colors shrink-0 cursor-pointer"
-            aria-label="收起智能破冰语"
-            title="收起破冰语"
+            aria-label={isOfflineApproach ? '收起现场开场白' : '收起智能破冰语'}
+            title={isOfflineApproach ? '收起现场开场白' : '收起破冰语'}
           >
             <X className="w-4 h-4" />
           </button>
@@ -108,7 +129,7 @@ export function SmartIcebreakerPanel({
         <div
           className="grid grid-cols-1 md:grid-cols-3 gap-2"
           aria-busy="true"
-          aria-label="正在生成三条个性化游戏破冰语"
+          aria-label="正在生成三条个性化破冰开场白"
         >
           {[0, 1, 2].map((idx) => (
             <div
@@ -146,15 +167,21 @@ export function SmartIcebreakerPanel({
         </div>
       ) : suggestions.length === 0 ? (
         <div className="py-1 flex flex-wrap items-center justify-between gap-2 text-xs text-[#64748B]">
-          <span>根据 {persona.name} 的游戏画像生成 3 条自然开场破冰话术。</span>
+          <span>
+            {isOfflineApproach
+              ? `结合现场环境与 ${persona.name} 的同好细节，生成 3 条自然面对面开场白与站位提示。`
+              : `根据 ${persona.name} 的游戏画像生成 3 条自然开场破冰话术。`}
+          </span>
           <button
             type="button"
             onClick={onRefresh}
             disabled={disabled}
-            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-white bg-[#2554C7] hover:bg-[#1E44A5] disabled:bg-[#94A3B8] rounded-md transition-colors whitespace-nowrap cursor-pointer"
+            className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-white disabled:bg-[#94A3B8] rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+              isOfflineApproach ? 'bg-[#B45309] hover:bg-[#92400E]' : 'bg-[#2554C7] hover:bg-[#1E44A5]'
+            }`}
           >
             <RefreshCw className="w-3 h-3" />
-            生成破冰语
+            {isOfflineApproach ? '生成现场开场白' : '生成破冰语'}
           </button>
         </div>
       ) : (
@@ -162,7 +189,11 @@ export function SmartIcebreakerPanel({
           {/* Mobile Compact Tabbed Single-Card View (< md) */}
           {activeMobileSuggestion && (
             <div className="md:hidden space-y-1.5">
-              <div className="grid grid-cols-3 gap-1 p-0.5 bg-[#E8EEF9] rounded-lg">
+              <div
+                className={`grid grid-cols-3 gap-1 p-0.5 rounded-lg ${
+                  isOfflineApproach ? 'bg-[#F3E6D3]' : 'bg-[#E8EEF9]'
+                }`}
+              >
                 {suggestions.map((item, idx) => {
                   const active = idx === safeMobileIdx;
                   return (
@@ -171,7 +202,11 @@ export function SmartIcebreakerPanel({
                       type="button"
                       onClick={() => setActiveMobileIdx(idx)}
                       className={`h-7 px-1.5 rounded-md text-[11px] font-medium truncate transition-colors cursor-pointer ${
-                        active ? 'bg-white text-[#1D429E] shadow-xs' : 'text-[#526071]'
+                        active
+                          ? isOfflineApproach
+                            ? 'bg-white text-[#92400E] shadow-xs'
+                            : 'bg-white text-[#1D429E] shadow-xs'
+                          : 'text-[#526071]'
                       }`}
                     >
                       0{idx + 1} {item.angleLabel}
@@ -201,6 +236,13 @@ export function SmartIcebreakerPanel({
                   “{activeMobileSuggestion.text}”
                 </button>
 
+                {activeMobileSuggestion.bodyLanguageTip && (
+                  <div className="rounded-md bg-[#FFF8ED] border border-[#F5E1BE] px-2 py-1 text-[11px] text-[#9A3412] leading-snug">
+                    <span className="font-semibold">肢体提示：</span>
+                    {activeMobileSuggestion.bodyLanguageTip}
+                  </div>
+                )}
+
                 <div className="pt-1 border-t border-[#EEF2F6] grid grid-cols-2 gap-1.5">
                   <button
                     type="button"
@@ -215,10 +257,14 @@ export function SmartIcebreakerPanel({
                     type="button"
                     onClick={() => onSendDirect(activeMobileSuggestion.text)}
                     disabled={disabled}
-                    className="inline-flex items-center justify-center gap-1 h-8 text-xs font-medium text-white bg-[#2554C7] active:bg-[#193A8E] disabled:bg-[#94A3B8] rounded-md whitespace-nowrap cursor-pointer"
+                    className={`inline-flex items-center justify-center gap-1 h-8 text-xs font-medium text-white disabled:bg-[#94A3B8] rounded-md whitespace-nowrap cursor-pointer ${
+                      isOfflineApproach
+                        ? 'bg-[#B45309] active:bg-[#92400E]'
+                        : 'bg-[#2554C7] active:bg-[#193A8E]'
+                    }`}
                   >
                     <Send className="w-3 h-3" />
-                    <span>直接发送</span>
+                    <span>{isOfflineApproach ? '直接开口' : '直接发送'}</span>
                   </button>
                 </div>
               </article>
@@ -230,14 +276,26 @@ export function SmartIcebreakerPanel({
             {suggestions.map((item, idx) => (
               <article
                 key={`${idx}-${item.text.slice(0, 16)}`}
-                className="rounded-lg border border-[#E4E7EC] hover:border-[#BFD3F8] bg-white transition-colors p-2.5 flex flex-col justify-between gap-2"
+                className={`rounded-lg border bg-white transition-colors p-2.5 flex flex-col justify-between gap-2 ${
+                  isOfflineApproach
+                    ? 'border-[#EEDBC0] hover:border-[#D9A760]'
+                    : 'border-[#E4E7EC] hover:border-[#BFD3F8]'
+                }`}
               >
                 <div className="space-y-1.5 min-w-0">
                   <div className="flex items-center gap-1 text-[11px] text-[#64748B] truncate">
-                    <span className="font-mono-num font-semibold text-[#2554C7] shrink-0">
+                    <span
+                      className={`font-mono-num font-semibold shrink-0 ${
+                        isOfflineApproach ? 'text-[#B45309]' : 'text-[#2554C7]'
+                      }`}
+                    >
                       0{idx + 1}
                     </span>
-                    <span className="font-medium text-[#1D429E] shrink-0">
+                    <span
+                      className={`font-medium shrink-0 ${
+                        isOfflineApproach ? 'text-[#92400E]' : 'text-[#1D429E]'
+                      }`}
+                    >
                       {item.angleLabel}
                     </span>
                     <span aria-hidden="true" className="shrink-0">
@@ -257,6 +315,16 @@ export function SmartIcebreakerPanel({
                   >
                     “{item.text}”
                   </button>
+
+                  {item.bodyLanguageTip && (
+                    <p
+                      className="rounded-md bg-[#FFF8ED] border border-[#F5E1BE] px-2 py-1 text-[11px] text-[#9A3412] leading-snug"
+                      title={item.bodyLanguageTip}
+                    >
+                      <span className="font-semibold">肢体提示：</span>
+                      {item.bodyLanguageTip}
+                    </p>
+                  )}
 
                   <p
                     className="text-[11px] text-[#64748B] leading-snug line-clamp-1"
@@ -284,10 +352,14 @@ export function SmartIcebreakerPanel({
                     type="button"
                     onClick={() => onSendDirect(item.text)}
                     disabled={disabled}
-                    className="inline-flex items-center justify-center gap-1 px-2 py-1 text-[11px] font-medium text-white bg-[#2554C7] hover:bg-[#1E44A5] disabled:bg-[#94A3B8] rounded-md transition-colors whitespace-nowrap cursor-pointer"
+                    className={`inline-flex items-center justify-center gap-1 px-2 py-1 text-[11px] font-medium text-white disabled:bg-[#94A3B8] rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                      isOfflineApproach
+                        ? 'bg-[#B45309] hover:bg-[#92400E]'
+                        : 'bg-[#2554C7] hover:bg-[#1E44A5]'
+                    }`}
                   >
                     <Send className="w-3 h-3" />
-                    <span>发送</span>
+                    <span>{isOfflineApproach ? '开口' : '发送'}</span>
                   </button>
                 </div>
               </article>

@@ -106,6 +106,12 @@ export function readSkillDoc(relativePath: string): { path: string; title: strin
 }
 
 const STAGE_SKILL_ROUTING: Record<TrainingStageId, string[]> = {
+  stranger_approach: [
+    'SKILL.md',
+    'references/knowledge/06-吸引约会与关系启动.md',
+    'references/practical/场景感、松弛感与社交校准：从接话到关系推进.md',
+    'references/practical/主动表达、第一次见面与自然接触.md',
+  ],
   icebreaker: [
     'SKILL.md',
     'references/knowledge/06-吸引约会与关系启动.md',

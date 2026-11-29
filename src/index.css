@@ -241,4 +241,108 @@
   }
 }
 
+/* Immersive Focus Mode (CSS-driven: hides Header, Sidebar, Bottom Nav, and non-essential visuals) */
+.arena-focus-topbar {
+  display: none;
+}
+
+html.arena-focus-mode,
+html.arena-focus-mode body {
+  height: 100dvh;
+  overflow: hidden;
+  background-color: #FAFBFD;
+}
+
+html.arena-focus-mode header,
+html.arena-focus-mode footer,
+html.arena-focus-mode nav[aria-label="移动端底部导航"],
+html.arena-focus-mode [data-engine-switcher-bar],
+html.arena-focus-mode [data-ios-standalone-bar],
+html.arena-focus-mode [data-achievement-toast],
+html.arena-focus-mode [data-arena-mobile-header],
+html.arena-focus-mode [data-arena-control-strip],
+html.arena-focus-mode [data-arena-chat-header],
+html.arena-focus-mode [data-arena-script-strip],
+html.arena-focus-mode [data-arena-tone-strip],
+html.arena-focus-mode [data-arena-composer-toolbar],
+html.arena-focus-mode [data-arena-mobile-aux-btn],
+html.arena-focus-mode [data-arena-focus-hide],
+html.arena-focus-mode .arena-sidebar-deck {
+  display: none !important;
+}
+
+html.arena-focus-mode .app-shell-arena {
+  height: 100dvh !important;
+  min-height: 100dvh !important;
+  overflow: hidden !important;
+}
+
+html.arena-focus-mode .app-main-arena {
+  flex: 1 1 0% !important;
+  height: 100dvh !important;
+  min-height: 0 !important;
+  display: flex !important;
+  flex-direction: column !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  overflow: hidden !important;
+}
+
+html.arena-focus-mode .arena-root-container {
+  max-width: none !important;
+  width: 100% !important;
+  height: 100% !important;
+  flex: 1 1 0% !important;
+  min-height: 0 !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 0 !important;
+  overflow: hidden !important;
+}
+
+html.arena-focus-mode .arena-sandbox-grid {
+  display: flex !important;
+  flex-direction: column !important;
+  flex: 1 1 0% !important;
+  height: 100% !important;
+  min-height: 0 !important;
+  gap: 0 !important;
+}
+
+html.arena-focus-mode .arena-main-stage {
+  display: flex !important;
+  flex: 1 1 0% !important;
+  height: 100% !important;
+  max-height: none !important;
+  border: none !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+}
+
+html.arena-focus-mode .arena-focus-topbar {
+  display: flex !important;
+  padding-top: max(0.5rem, env(safe-area-inset-top, 0px));
+}
+
+html.arena-focus-mode [data-arena-composer-footer] {
+  padding: 0.5rem 0.75rem max(0.625rem, env(safe-area-inset-bottom, 0px)) !important;
+}
+
+@media (min-width: 768px) {
+  html.arena-focus-mode [data-arena-message-stream] {
+    padding-left: max(1.5rem, calc((100% - 760px) / 2)) !important;
+    padding-right: max(1.5rem, calc((100% - 760px) / 2)) !important;
+  }
+
+  html.arena-focus-mode [data-arena-composer-footer] {
+    padding-left: max(1.5rem, calc((100% - 760px) / 2)) !important;
+    padding-right: max(1.5rem, calc((100% - 760px) / 2)) !important;
+    padding-top: 0.75rem !important;
+    padding-bottom: max(0.875rem, env(safe-area-inset-bottom, 0px)) !important;
+  }
+}
+
+
 

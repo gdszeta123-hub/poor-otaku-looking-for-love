@@ -27,6 +27,7 @@ import type {
   HobbyKnowledgeEntry,
   HobbyKnowledgeSyncResult,
   Persona,
+  PersonalityTraitId,
   ProfileDiagnosis,
   RuntimeApiConfig,
   ServerSecretStatus,
@@ -36,6 +37,7 @@ import type {
   TrainingStageId,
   UserGender,
   UserProfile,
+  WebIntelCurateReport,
   WebIntelItem,
 } from './types/training';
 import { TopBar, type AppView } from './components/TopBar';
@@ -61,6 +63,11 @@ import {
   isUserProfileNonEmpty,
   wipeAllBrowserPrivacyData,
 } from './utils/privacyGuard';
+import {
+  deduplicateWebIntelItems,
+  pickNextAutoLearnPreset,
+  upsertWebIntelItem,
+} from './utils/webIntelDedup';
 
 const STORAGE_KEYS = CORE_PRIVACY_STORAGE_KEYS;
 
@@ -137,9 +144,17 @@ export default function App() {
   const [hiddenPresetIds, setHiddenPresetIds] = useState<string[]>(() =>
     readStorage(STORAGE_KEYS.hiddenPresetPersonas, [])
   );
-  const [intelItems, setIntelItems] = useState<WebIntelItem[]>(() =>
-    readStorage(STORAGE_KEYS.intel, [])
-  );
+  const [personaTraitOverrides, setPersonaTraitOverrides] = useState<
+    Record<string, PersonalityTraitId[]>
+  >(() => readStorage('tongpin_persona_traits_v1', {}));
+  const [intelItems, setIntelItems] = useState<WebIntelItem[]>(() => {
+    const raw = readStorage<WebIntelItem[]>(STORAGE_KEYS.intel, []);
+    const allPresets = [
+      ...PRESET_INTEL_TOPICS_BY_GENDER.male,
+      ...PRESET_INTEL_TOPICS_BY_GENDER.female,
+    ];
+    return deduplicateWebIntelItems(raw, allPresets).items;
+  });
   const [debriefs, setDebriefs] = useState<SessionDebrief[]>(() =>
     readStorage(STORAGE_KEYS.debriefs, [])
   );
@@ -239,7 +254,10 @@ export default function App() {
   const [isDiagnosing, setIsDiagnosing] = useState(false);
   const [diagnoseError, setDiagnoseError] = useState<string | null>(null);
   const [isLearningIntel, setIsLearningIntel] = useState(false);
+  const [learningTargetId, setLearningTargetId] = useState<string | null>(null);
   const [learningError, setLearningError] = useState<string | null>(null);
+  const [isCuratingIntel, setIsCuratingIntel] = useState(false);
+  const [lastCurateReport, setLastCurateReport] = useState<WebIntelCurateReport | null>(null);
 
   const initialAutoLearnTriggered = useRef(false);
 
@@ -256,6 +274,14 @@ export default function App() {
       const nextEngines = Array.isArray(data.engines) ? (data.engines as EngineOptionInfo[]) : [];
       if (nextEngines.length > 0) {
         setAvailableEngines(nextEngines);
+        setApiEngine((currentEngine) => {
+          const currentInfo = nextEngines.find((e) => e.id === currentEngine);
+          if (currentInfo?.available) return currentEngine;
+          const autoInfo = nextEngines.find((e) => e.id === 'auto' && e.available);
+          if (autoInfo) return 'auto';
+          const firstAvailable = nextEngines.find((e) => e.available);
+          return firstAvailable ? firstAvailable.id : currentEngine;
+        });
       }
       if (data.runtimeConfig) {
         setRuntimeApiConfig(data.runtimeConfig as RuntimeApiConfig);
@@ -403,6 +429,18 @@ export default function App() {
   }, [hiddenPresetIds]);
 
   useEffect(() => {
+    try {
+      if (Object.keys(personaTraitOverrides).length > 0) {
+        localStorage.setItem('tongpin_persona_traits_v1', JSON.stringify(personaTraitOverrides));
+      } else {
+        localStorage.removeItem('tongpin_persona_traits_v1');
+      }
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [personaTraitOverrides]);
+
+  useEffect(() => {
     if (intelItems.length > 0) {
       localStorage.setItem(STORAGE_KEYS.intel, JSON.stringify(intelItems));
     } else {
@@ -532,24 +570,45 @@ export default function App() {
     const hasDeepSeek = availableEngines.some(
       (e) => e.id === 'deepseek-flash' && e.available
     );
-    setApiEngine(hasDeepSeek ? 'deepseek-flash' : 'gemini-3.1-flash-lite');
+    const hasFastGemini = availableEngines.some(
+      (e) => e.id === 'gemini-3.1-flash-lite' && e.available
+    );
+    const hasCompat = availableEngines.some(
+      (e) => e.id === 'openai-compat' && e.available
+    );
+    if (hasDeepSeek) {
+      setApiEngine('deepseek-flash');
+    } else if (hasFastGemini) {
+      setApiEngine('gemini-3.1-flash-lite');
+    } else if (hasCompat) {
+      setApiEngine('openai-compat');
+    } else {
+      setApiEngine('auto');
+    }
     setLearningError(null);
     setDiagnoseError(null);
   }, [availableEngines]);
 
   const handleLearnTopic = useCallback(
-    async (query: string, category: WebIntelItem['category'], overrideEngine?: ApiEngineId) => {
+    async (
+      query: string,
+      category: WebIntelItem['category'],
+      options?: { presetId?: string; overrideEngine?: ApiEngineId }
+    ) => {
+      const cleanQuery = query.trim();
+      if (!cleanQuery) return;
       setIsLearningIntel(true);
+      setLearningTargetId(options?.presetId ?? cleanQuery);
       setLearningError(null);
       try {
         const res = await fetch('/api/intel/learn', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            query,
+            query: cleanQuery,
             category,
             userProfile: buildPrivacySafeProfile(userProfile, privacyMaskEnabled),
-            apiEngine: overrideEngine ?? apiEngine,
+            apiEngine: options?.overrideEngine ?? apiEngine,
           }),
         });
         const data = await parseSafeJson<{
@@ -562,24 +621,91 @@ export default function App() {
         }
         handleEngineResponse(data.usedModel, data.fallbackTriggered);
         if (data.intelItem) {
-          const freshItem = data.intelItem as WebIntelItem;
-          setIntelItems((prev) => [
-            freshItem,
-            ...prev.filter((item) => item.topic.trim() !== freshItem.topic.trim()),
-          ].slice(0, 20));
+          const freshItem: WebIntelItem = {
+            ...(data.intelItem as WebIntelItem),
+            category,
+            presetId: options?.presetId ?? (data.intelItem as WebIntelItem).presetId,
+            sourceQuery: cleanQuery,
+          };
+          const genderPresets = PRESET_INTEL_TOPICS_BY_GENDER[userProfile.gender];
+          setIntelItems((prev) => upsertWebIntelItem(prev, freshItem, genderPresets, 24));
         }
       } catch (err) {
         setLearningError(err instanceof Error ? err.message : '联网检索异常，请稍后重试');
       } finally {
         setIsLearningIntel(false);
+        setLearningTargetId(null);
       }
     },
     [userProfile, privacyMaskEnabled, apiEngine, handleEngineResponse]
   );
 
-  // Automatic real-time web-connected learning on boot (if empty OR stale > 24h) & periodically every 15 minutes
+  const handleDeduplicateIntel = useCallback((): number => {
+    const genderPresets = PRESET_INTEL_TOPICS_BY_GENDER[userProfile.gender];
+    let removed = 0;
+    setIntelItems((prev) => {
+      const res = deduplicateWebIntelItems(prev, genderPresets);
+      removed = res.removedCount;
+      return res.items;
+    });
+    return removed;
+  }, [userProfile.gender]);
+
+  const handleCurateIntel = useCallback(async () => {
+    const currentItems = intelItemsRef.current;
+    if (currentItems.length === 0 || isCuratingIntel) return;
+    setIsCuratingIntel(true);
+    setLearningError(null);
+    try {
+      const res = await fetch('/api/intel/curate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          intelItems: currentItems,
+          userProfile: buildPrivacySafeProfile(userProfile, privacyMaskEnabled),
+          apiEngine,
+        }),
+      });
+      const data = await parseSafeJson<{
+        intelItems?: WebIntelItem[];
+        report?: WebIntelCurateReport;
+        usedModel?: string;
+        fallbackTriggered?: boolean;
+      }>(res, '智能梳理知识库失败');
+      if (!res.ok) {
+        throw new Error(data.error || '智能梳理知识库失败');
+      }
+      handleEngineResponse(data.usedModel, data.fallbackTriggered);
+      if (Array.isArray(data.intelItems) && data.intelItems.length > 0) {
+        const genderPresets = PRESET_INTEL_TOPICS_BY_GENDER[userProfile.gender];
+        const deduped = deduplicateWebIntelItems(data.intelItems as WebIntelItem[], genderPresets);
+        setIntelItems(deduped.items);
+        if (data.report) {
+          const baseReport = data.report as WebIntelCurateReport;
+          setLastCurateReport({
+            ...baseReport,
+            curatedCount: deduped.items.length,
+            mergedCount: baseReport.mergedCount + deduped.removedCount,
+          });
+        }
+      }
+    } catch (err) {
+      setLearningError(err instanceof Error ? err.message : '智能梳理失败，请稍后重试');
+    } finally {
+      setIsCuratingIntel(false);
+    }
+  }, [isCuratingIntel, userProfile, privacyMaskEnabled, apiEngine, handleEngineResponse]);
+
+  // Automatic real-time web-connected learning on boot (if empty OR stale > 24h) & balanced periodic coverage
+  const hasAnyAvailableEngine = useMemo(
+    () => availableEngines.some((e) => e.available),
+    [availableEngines]
+  );
+  const intelItemsRef = useRef(intelItems);
+  intelItemsRef.current = intelItems;
+
   useEffect(() => {
-    if (!autoLearnEnabled) return;
+    if (!autoLearnEnabled || !hasAnyAvailableEngine) return;
     const presetTopics = PRESET_INTEL_TOPICS_BY_GENDER[userProfile.gender];
 
     const latestLearnedAt = intelItems[0]?.learnedAt ? Date.parse(intelItems[0].learnedAt) : 0;
@@ -590,21 +716,25 @@ export default function App() {
 
     if (!initialAutoLearnTriggered.current && isIntelStale) {
       initialAutoLearnTriggered.current = true;
-      const pickPreset =
-        intelItems.length === 0
-          ? presetTopics[0]
-          : presetTopics[Math.floor(Math.random() * presetTopics.length)];
-      void handleLearnTopic(pickPreset.query, pickPreset.category);
+      const pickPreset = pickNextAutoLearnPreset(intelItems, presetTopics, 24);
+      if (pickPreset) {
+        void handleLearnTopic(pickPreset.query, pickPreset.category, {
+          presetId: pickPreset.id,
+        });
+      }
     }
 
     const intervalId = window.setInterval(() => {
-      const randomPreset =
-        presetTopics[Math.floor(Math.random() * presetTopics.length)];
-      void handleLearnTopic(randomPreset.query, randomPreset.category);
-    }, 15 * 60 * 1000);
+      const nextPreset = pickNextAutoLearnPreset(intelItemsRef.current, presetTopics, 24);
+      if (nextPreset) {
+        void handleLearnTopic(nextPreset.query, nextPreset.category, {
+          presetId: nextPreset.id,
+        });
+      }
+    }, 30 * 60 * 1000);
 
     return () => window.clearInterval(intervalId);
-  }, [autoLearnEnabled, intelItems, userProfile.gender, handleLearnTopic]);
+  }, [autoLearnEnabled, hasAnyAvailableEngine, intelItems, userProfile.gender, handleLearnTopic]);
 
   const handleSyncCustomHobbies = useCallback(
     async (
@@ -775,11 +905,37 @@ export default function App() {
   );
 
   const allPersonas = useMemo(
-    () => [
-      ...currentGenderPresets.filter((p) => !hiddenPresetIds.includes(p.id)),
-      ...customPersonas.filter((p) => (p.gender ?? 'female') === targetPersonaGender),
-    ],
-    [currentGenderPresets, hiddenPresetIds, customPersonas, targetPersonaGender]
+    () =>
+      [
+        ...currentGenderPresets.filter((p) => !hiddenPresetIds.includes(p.id)),
+        ...customPersonas.filter((p) => (p.gender ?? 'female') === targetPersonaGender),
+      ].map((p) =>
+        personaTraitOverrides[p.id]
+          ? { ...p, personalityTraits: personaTraitOverrides[p.id] }
+          : p
+      ),
+    [
+      currentGenderPresets,
+      hiddenPresetIds,
+      customPersonas,
+      targetPersonaGender,
+      personaTraitOverrides,
+    ]
+  );
+
+  const handleUpdatePersonaTraits = useCallback(
+    (personaId: string, traits: PersonalityTraitId[] | null) => {
+      setPersonaTraitOverrides((prev) => {
+        const next = { ...prev };
+        if (!traits || traits.length === 0) {
+          delete next[personaId];
+        } else {
+          next[personaId] = traits;
+        }
+        return next;
+      });
+    },
+    []
   );
 
   const hiddenPresetsForCurrentGenderCount = useMemo(
@@ -979,6 +1135,7 @@ export default function App() {
   const handleClearCustomPersonas = useCallback(() => {
     setCustomPersonas([]);
     setHiddenPresetIds([]);
+    setPersonaTraitOverrides({});
     const presetsForGender = getPresetPersonasForUserGender(userProfile.gender);
     if (presetsForGender[0]) {
       setSelectedPersonaId(presetsForGender[0].id);
@@ -987,6 +1144,7 @@ export default function App() {
 
   const handleClearIntel = useCallback(() => {
     setIntelItems([]);
+    setLastCurateReport(null);
   }, []);
 
   const handleEvaluateSessionDynamicBadges = useCallback(
@@ -1031,7 +1189,9 @@ export default function App() {
     setDebriefs([]);
     setCustomPersonas([]);
     setHiddenPresetIds([]);
+    setPersonaTraitOverrides({});
     setIntelItems([]);
+    setLastCurateReport(null);
     setTrainingMetrics({ ...DEFAULT_TRAINING_METRICS });
     dynamicBadgesRef.current = {};
     setDynamicBadges({});
@@ -1123,6 +1283,8 @@ export default function App() {
             onDeletePersona={handleDeletePersona}
             onRestorePersona={handleRestorePersona}
             onRestoreAllPresets={handleRestoreAllPresets}
+            personaTraitOverrides={personaTraitOverrides}
+            onUpdatePersonaTraits={handleUpdatePersonaTraits}
             onSaveDebrief={(debrief) => {
               setDebriefs((prev) => [debrief, ...prev]);
               if (
@@ -1206,9 +1368,15 @@ export default function App() {
             autoLearnEnabled={autoLearnEnabled}
             onToggleAutoLearn={() => setAutoLearnEnabled((v) => !v)}
             isLearning={isLearningIntel}
+            learningTargetId={learningTargetId}
             learningError={learningError}
+            isCurating={isCuratingIntel}
+            lastCurateReport={lastCurateReport}
+            onDismissCurateReport={() => setLastCurateReport(null)}
+            onCurateIntel={handleCurateIntel}
             onSwitchToFastEngine={handleSwitchToFastEngine}
             onLearnTopic={handleLearnTopic}
+            onDeduplicateIntel={handleDeduplicateIntel}
             onToggleIntelEnabled={(id) =>
               setIntelItems((prev) =>
                 prev.map((item) =>
@@ -1264,7 +1432,10 @@ export default function App() {
       </main>
 
       {newlyUnlockedBanner && (
-        <div className="fixed bottom-16 left-3 right-3 sm:left-auto sm:bottom-5 sm:right-5 z-40 sm:max-w-sm bg-white border border-[#2554C7] rounded-xl shadow-lg p-4 flex items-start gap-3">
+        <div
+          data-achievement-toast
+          className="fixed bottom-16 left-3 right-3 sm:left-auto sm:bottom-5 sm:right-5 z-40 sm:max-w-sm bg-white border border-[#2554C7] rounded-xl shadow-lg p-4 flex items-start gap-3"
+        >
           <div className="w-9 h-9 rounded-lg bg-[#EEF3FC] text-[#2554C7] flex items-center justify-center shrink-0">
             <Award className="w-5 h-5" />
           </div>

@@ -7,6 +7,7 @@ import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import { getSkillCatalog, readSkillDoc } from './server/goutoujunshiLoader.ts';
 import {
+  curateWebIntelLibrary,
   diagnoseUserProfile,
   generateRandomScenario,
   generateReplyAssist,
@@ -320,12 +321,36 @@ async function startServer() {
         toneStyle,
         difficultyBoost,
         customHobbyKnowledge,
+        replyTo,
+        userMessageType,
+        wasDoubleTextDuringBusy,
+        offlineApproachPhase,
       } = req.body ?? {};
 
       if (!userProfile || !persona || !userMessage || typeof userMessage !== 'string') {
         res.status(400).json({ error: '请求缺少必要的角色、档案或对话内容。' });
         return;
       }
+
+      const sanitizedReplyTo =
+        replyTo &&
+        typeof replyTo === 'object' &&
+        typeof replyTo.textPreview === 'string' &&
+        replyTo.textPreview.trim()
+          ? {
+              messageId: String(replyTo.messageId || '').slice(0, 64),
+              senderName: String(replyTo.senderName || '').slice(0, 40),
+              textPreview: replyTo.textPreview.trim().slice(0, 160),
+            }
+          : null;
+      const sanitizedMsgType: 'text' | 'sticker' | 'voice' =
+        userMessageType === 'sticker' || userMessageType === 'voice' ? userMessageType : 'text';
+      const sanitizedApproachPhase: 'observe' | 'initiate' | 'exit' | undefined =
+        offlineApproachPhase === 'observe' ||
+        offlineApproachPhase === 'initiate' ||
+        offlineApproachPhase === 'exit'
+          ? offlineApproachPhase
+          : undefined;
 
       const result = await runSimulationTurn({
         userProfile,
@@ -346,6 +371,10 @@ async function startServer() {
         customHobbyKnowledge: Array.isArray(customHobbyKnowledge)
           ? (customHobbyKnowledge as HobbyKnowledgeEntry[]).slice(0, 40)
           : undefined,
+        replyTo: sanitizedReplyTo,
+        userMessageType: sanitizedMsgType,
+        wasDoubleTextDuringBusy: Boolean(wasDoubleTextDuringBusy),
+        offlineApproachPhase: sanitizedApproachPhase,
       });
 
       res.json(result);
@@ -367,6 +396,7 @@ async function startServer() {
         stageName,
         activeScript,
         previousOpening,
+        previousOpenings,
         intelItems,
         apiEngine,
         customHobbyKnowledge,
@@ -375,6 +405,12 @@ async function startServer() {
         res.status(400).json({ error: '缺少用户背景档案信息。' });
         return;
       }
+      const sanitizedPrevOpenings = Array.isArray(previousOpenings)
+        ? previousOpenings
+            .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+            .slice(-5)
+            .map((s) => s.slice(0, 260))
+        : undefined;
       const result = await generateRandomScenario({
         mode: mode === 'new_opening' ? 'new_opening' : 'full_blindbox',
         userProfile,
@@ -384,6 +420,7 @@ async function startServer() {
         activeScript: activeScript && typeof activeScript === 'object' ? activeScript : null,
         previousOpening:
           typeof previousOpening === 'string' ? previousOpening.slice(0, 300) : undefined,
+        previousOpenings: sanitizedPrevOpenings,
         intelItems: Array.isArray(intelItems) ? intelItems : [],
         apiEngine: sanitizeEngine(apiEngine),
         customHobbyKnowledge: Array.isArray(customHobbyKnowledge)
@@ -450,11 +487,18 @@ async function startServer() {
         toneStyle,
         difficultyBoost,
         customHobbyKnowledge,
+        offlineApproachPhase,
       } = req.body ?? {};
       if (!userProfile || !persona) {
         res.status(400).json({ error: '缺少用户档案或模拟对象信息。' });
         return;
       }
+      const sanitizedApproachPhase: 'observe' | 'initiate' | 'exit' | undefined =
+        offlineApproachPhase === 'observe' ||
+        offlineApproachPhase === 'initiate' ||
+        offlineApproachPhase === 'exit'
+          ? offlineApproachPhase
+          : undefined;
       const result = await generateReplyAssist({
         userProfile,
         persona,
@@ -469,6 +513,7 @@ async function startServer() {
         customHobbyKnowledge: Array.isArray(customHobbyKnowledge)
           ? (customHobbyKnowledge as HobbyKnowledgeEntry[]).slice(0, 40)
           : undefined,
+        offlineApproachPhase: sanitizedApproachPhase,
       });
       res.json(result);
     } catch (err) {
@@ -589,6 +634,27 @@ async function startServer() {
       res.json(result);
     } catch (err) {
       logSafeServerError('[POST /api/intel/learn]', err);
+      const e = extractErrorMessage(err);
+      res.status(e.status).json({ error: e.message, code: e.code });
+    }
+  });
+
+  // 7a. Smart AI Curation for Web Intel Library (Merge duplicates, prune stale/low-quality, distill & re-classify)
+  app.post('/api/intel/curate', async (req, res) => {
+    try {
+      const { intelItems, userProfile, apiEngine } = req.body ?? {};
+      if (!Array.isArray(intelItems) || intelItems.length === 0) {
+        res.status(400).json({ error: '当前知识库为空，请先联网学习至少 1 条课题后再执行智能梳理。' });
+        return;
+      }
+      const result = await curateWebIntelLibrary({
+        intelItems,
+        userProfile,
+        apiEngine: sanitizeEngine(apiEngine),
+      });
+      res.json(result);
+    } catch (err) {
+      logSafeServerError('[POST /api/intel/curate]', err);
       const e = extractErrorMessage(err);
       res.status(e.status).json({ error: e.message, code: e.code });
     }
@@ -842,11 +908,20 @@ self.addEventListener('activate', (event) => {
       const lanIps: string[] = [];
       for (const iface of Object.values(nets)) {
         for (const net of iface ?? []) {
-          if (net.family === 'IPv4' && !net.internal) {
+          if (
+            net.family === 'IPv4' &&
+            !net.internal &&
+            !net.address.startsWith('169.254.')
+          ) {
             lanIps.push(net.address);
           }
         }
       }
+      const isPrivateLan = (ip: string) =>
+        ip.startsWith('192.168.') ||
+        ip.startsWith('10.') ||
+        /^172\.(1[6-9]|2\d|3[0-1])\./.test(ip);
+      lanIps.sort((a, b) => Number(isPrivateLan(b)) - Number(isPrivateLan(a)));
       if (lanIps.length > 0) {
         for (const ip of lanIps.slice(0, 3)) {
           console.log(`  手机同 Wi-Fi 访问: http://${ip}:${PORT}`);

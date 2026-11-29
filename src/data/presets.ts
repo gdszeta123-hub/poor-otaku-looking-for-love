@@ -1,5 +1,6 @@
 import type {
   Persona,
+  PresetIntelTopic,
   RelationshipGoal,
   ScenarioScript,
   ToneStyleId,
@@ -76,6 +77,38 @@ export function getGoalLabelForGender(goal: RelationshipGoal, gender: UserGender
 }
 
 export const TRAINING_STAGES: TrainingStage[] = [
+  {
+    id: 'stranger_approach',
+    order: 0,
+    name: '特别阶段 00：线下陌生搭讪',
+    shortName: '陌生搭讪',
+    journeyLabel: '搭讪',
+    journeyPhaseLabel: '零号前哨 · 漫展与线下活动迈出第一步',
+    objective: '在漫展、游戏展、桌游店等线下活动面对素不相识的陌生人，借现场细节自然搭话、守住分寸感并体面交换联系方式。',
+    goutoujunshiFocus: '场景锚定自然切入 · 低压力社交边界 · 3分钟体面转微信',
+    coreMindsets: [
+      {
+        title: '借现场细节开口，绝不凭空拦路',
+        tip: '从对方手里的周边、Cosplay 道具、痛包挂件、展台排队或眼前共同画面自然切入，比突兀的“美女/帅哥加个微信”安全感高十倍。',
+      },
+      {
+        title: '留出舒适距离，先聊两句再提加好友',
+        tip: '不挡去路、语气松弛，先轻松聊 2–3 个回合建立同好信任，再借“发返图/一起排联机/分享打卡点”自然扫码，被婉拒也能洒脱收场。',
+      },
+      {
+        title: '短平快高光离场，把悬念留到线上',
+        tip: '线下初遇不必一口气聊完人生，在氛围最愉快时礼貌道别、不耽误对方逛展或找朋友，对方才会期待回家后继续聊。',
+      },
+    ],
+    avoidTrap: '刚打照面 10 秒就直愣愣掏出二维码硬要微信、挡住对方去路、盯着外貌油腻夸奖，或在对方戴耳机/赶路时强行纠缠。',
+    nextStageSignal: '对方放松接话、愿意多聊两句同好细节并大方扫码互加好友，即可顺滑进入「01. 同好破冰」。',
+    recommendedSkillFiles: [
+      'SKILL.md',
+      'references/knowledge/06-吸引约会与关系启动.md',
+      'references/practical/场景感、松弛感与社交校准：从接话到关系推进.md',
+      'references/practical/主动表达、第一次见面与自然接触.md',
+    ],
+  },
   {
     id: 'icebreaker',
     order: 1,
@@ -252,7 +285,12 @@ export const PRESET_FEMALE_PERSONAS: Persona[] = [
     turnOffs: ['一上来就长篇大论科普攻略/指手画脚', '连续查户口式盘问', '油腻土味情话'],
     relationshipExpectation: '希望找一个情绪稳定、能一起宅家打双人游戏也能周末出去喝咖啡散步的长期伴侣。',
     difficulty: '温和友好',
+    personalityTraits: ['warm_healer', 'socially_anxious'],
     defaultOpenings: {
+      stranger_approach: {
+        context: '【线下漫展 · 陌生初遇】周末大型漫展的独立游戏同人区外，你们素不相识、没有任何联系方式。她正站在休息区边上低头整理挂在帆布痛包上的《塞尔达》呀哈哈挂件，手里还拿着刚拍完照的胶片相机。',
+        firstMessage: '（低头翻着漫展场刊对照展区地图，包上的呀哈哈挂件随着动作轻轻晃动；余光扫到身旁有人经过，只是安静地把相机往身侧收了一点，尚未主动开口）',
+      },
       icebreaker: {
         context: '你们在一个 Switch 联机同好群里聊过《王国之泪》建房子，刚互加微信好友。',
         firstMessage: '哈哈通过啦！刚刚在群里看到你搭的那个会飞的木屋，感觉比我拼的歪歪扭扭的小车高级多了。',
@@ -292,7 +330,12 @@ export const PRESET_FEMALE_PERSONAS: Persona[] = [
     turnOffs: ['好为人师的“爹味教学”', '玻璃心或过度卑微讨好', '犹豫不决光说不练'],
     relationshipExpectation: '想找一个旗鼓相当、聊得来也能一起并肩作战的伴侣，三观合得来会非常果断认真。',
     difficulty: '中等真实',
+    personalityTraits: ['yujie', 'tsundere', 'witty_banter'],
     defaultOpenings: {
+      stranger_approach: {
+        context: '【线下游戏展 · 陌生初遇】周末大型游戏展《瓦罗兰特》主题展台外围，你们完全不认识。她刚排完试玩区退到场边拧开气泡水，肩上挎着限定周边应援袋，正眯着眼看大屏幕上的现场表演赛。',
+        firstMessage: '（单手靠在展台外围栏杆上喝着气泡水，目光专注地盯着大屏幕上的残局回放，看到精彩处嘴角轻轻扬了一下，完全没注意到身旁站着的你）',
+      },
       icebreaker: {
         context: '昨晚朋友拉着一起五排打瓦罗兰特，你俩配合拿了个残局，赛后她主动通过了你的好友申请。',
         firstMessage: '可以啊兄弟，昨晚最后一局那波架枪挺稳的。不过先说好，加我好友平时只能靠实力说话，不准在我马枪的时候叹气哈。',
@@ -332,7 +375,12 @@ export const PRESET_FEMALE_PERSONAS: Persona[] = [
     turnOffs: ['得不到秒回就焦虑催促或阴阳怪气', '空画大饼缺乏行动', '对生活毫无打理意识'],
     relationshipExpectation: '以认真恋爱、组建温暖踏实的小家庭为目标，非常看重长期相处的舒适与信任。',
     difficulty: '高门槛慢热',
+    personalityTraits: ['slow_burn', 'warm_healer'],
     defaultOpenings: {
+      stranger_approach: {
+        context: '【漫展同人摊 · 陌生初遇】周末同人插画与独立游戏展上，你们素不相识。她正站在一个美术设定集摊位前仔细翻看《空洞骑士》同人画册，旁边正好空出一个身位，周围氛围安静不吵闹。',
+        firstMessage: '（轻轻合上样书放回展架，犹豫着在两张不同风格的明信片之间反复比对，眼神专注还没注意到身旁的你）',
+      },
       icebreaker: {
         context: '你们在一次线下独立游戏试玩展上交流过美术风格，互加微信后这是第一次线上对话。',
         firstMessage: '你好呀，刚才展馆里人太多没顾上细聊，回到家才翻到好友申请。你今天试玩的那几款游戏里，最后最喜欢哪一个？',
@@ -372,7 +420,12 @@ export const PRESET_FEMALE_PERSONAS: Persona[] = [
     turnOffs: ['过度自我贬低（“我这种宅男肯定配不上”）', '毫无主见事事“都行随便”', '因为她回复热情就过早脑补表白'],
     relationshipExpectation: '希望遇到一个能一起疯玩也能安静深聊、互相滋养成长的男朋友。',
     difficulty: '温和友好',
+    personalityTraits: ['sunshine_extrovert', 'clingy_soft'],
     defaultOpenings: {
+      stranger_approach: {
+        context: '【漫展场外休息区 · 陌生初遇】周末漫展场馆外的阴凉长椅旁，你们互不相识。她刚和朋友走散正在等消息，手里提着一袋刚淘到的游戏周边和一杯冰美式，正好奇地张望不远处的 Coser 集邮人群。',
+        firstMessage: '（站在长椅阴凉处举起手机刚拍完远处的 Coser 巡游，低头检查相册时似乎觉得角度差了点，微微嘟了下嘴又抬头往舞台方向望去，神情放松但并未主动搭话）',
+      },
       icebreaker: {
         context: '朋友组的线上《鹅鸭杀》局里你们同阵营演了一波好戏，结束后拉群互加了微信。',
         firstMessage: '哈哈哈哈你刚才最后那轮硬保我差点把我笑呛着，演技太逼真了！平时除了玩鹅鸭杀，你还会打大乱斗或者别的派对游戏吗？',
@@ -416,7 +469,12 @@ export const PRESET_MALE_PERSONAS: Persona[] = [
     turnOffs: ['反复阴阳试探或刻意冷战测试', '把他当情绪垃圾桶却不愿倾听', '过度功利化的盘问'],
     relationshipExpectation: '期待遇到一个灵魂同频、能安静窝在一起听歌打双人游戏、也愿意一起认真经营日常的长期伴侣。',
     difficulty: '温和友好',
+    personalityTraits: ['warm_healer', 'socially_anxious'],
     defaultOpenings: {
+      stranger_approach: {
+        context: '【独立游戏展试玩区 · 陌生初遇】周末线下游戏展的独立游戏区，你们素不相识。他刚摘下试玩机位的头戴式耳机，正在笔记本上随手记了句配乐细节，转身时刚好站到你旁边的展台海报前。',
+        firstMessage: '（把耳机轻轻放回展台支架，抬头看着墙上的《空洞骑士》原声黑胶周边展柜停住了脚步，小声嘀咕）居然还有实体黑胶限定版……',
+      },
       icebreaker: {
         context: '你们在一个独立游戏配乐与玩家交流群里聊到《王国之泪》的细节音效，刚通过微信好友。',
         firstMessage: '你好呀，刚通过好友。刚才在群里看到你说特别喜欢海拉鲁下雨时的环境音，挺难得遇到这么留意游戏配乐细节的人。',
@@ -456,7 +514,12 @@ export const PRESET_MALE_PERSONAS: Persona[] = [
     turnOffs: ['动不动“随便”“你看吧”却事后生闷气', '过度迎合讨好缺乏边界', '说话绕十个弯让人猜心思'],
     relationshipExpectation: '想找一个思想契合、既能当默契队友又能一起把生活过得热气腾腾的伴侣。',
     difficulty: '中等真实',
+    personalityTraits: ['esports_straight', 'tsundere', 'rational_geek'],
     defaultOpenings: {
+      stranger_approach: {
+        context: '【线下桌游/游戏展 · 陌生初遇】周末游戏展的策略桌游与 RPG 体验区外，你们完全不认识。他刚看完《博德之门3》周边展柜，手里的导览图折了一角，正抬头辨认下一个展区的方向。',
+        firstMessage: '（扫了一眼眼前绕了三圈的试玩排队护栏，无奈地挑了下眉自言自语）这队排得比早高峰地铁还离谱，看来得先去隔壁展区转一圈了。',
+      },
       icebreaker: {
         context: '朋友攒的周末策略桌游/开黑局里你们分在一组，配合拿了全场第一，散场后互加了微信。',
         firstMessage: '刚回到家，复盘了下刚才最后一回合，其实你那波反直觉的决策比我稳多了。平时除了桌游，你线上一般都玩哪几款游戏？',
@@ -496,7 +559,12 @@ export const PRESET_MALE_PERSONAS: Persona[] = [
     turnOffs: ['消息没秒回就焦虑质问或情绪爆发', '浮夸的恋爱套路与欲擒故纵', '缺乏互相尊重的界限感'],
     relationshipExpectation: '奔着认真恋爱与稳定成家而来，非常看重相处时的松弛、信任与细水长流。',
     difficulty: '高门槛慢热',
+    personalityTraits: ['slow_burn', 'rational_geek'],
     defaultOpenings: {
+      stranger_approach: {
+        context: '【艺术与游戏原画展 · 陌生初遇】周末美术馆的独立游戏原画与建筑设定特展里，你们素不相识。他正安静地站在《黑神话》古建扫描模型展柜前拍照记录光影，身旁留着舒适的距离。',
+        firstMessage: '（收起微单相机检查了一眼刚才拍的古建模型细节，抬头时礼貌地往旁边让了半步，方便同在展柜前的你也能看清展品）',
+      },
       icebreaker: {
         context: '你们在杭州一场独立游戏与空间美学分享会上聊了几句，散场后交换了微信。',
         firstMessage: '你好，刚到家整理完今天的笔记。下午聊到游戏里的空间建筑设计很有启发，你平时除了看展，也经常玩单机或联机游戏吗？',
@@ -536,7 +604,12 @@ export const PRESET_MALE_PERSONAS: Persona[] = [
     turnOffs: ['过度高冷端着让人唱独角戏', '因为怕受伤而刻意冷嘲热讽', '完全不愿沟通真实需求'],
     relationshipExpectation: '希望找到一个能一起疯玩吃美食、也能彼此托底互相鼓励的女朋友。',
     difficulty: '温和友好',
+    personalityTraits: ['sunshine_extrovert', 'esports_straight'],
     defaultOpenings: {
+      stranger_approach: {
+        context: '【漫展集邮广场 · 陌生初遇】周末大型漫展的户外休息广场，你们完全不认识。他背着装满挂件的双肩包，手里拿着刚领到的漫展打卡集章卡，正在找最后一个游戏互动区的盖章点。',
+        firstMessage: '（看手里的集章地图时刚好和同样在看指示牌的你对上视线，保持礼貌距离自然笑了笑开口）打扰一下，我看你也在找这边的展区，请问你知道刚才那张图标的3号互动点是在楼上还是拐角那边吗？',
+      },
       icebreaker: {
         context: '朋友组的线上《胡闹厨房》+《鹅鸭杀》欢乐局里你们配合默契、笑翻全场，散场后互加了微信。',
         firstMessage: '哈哈哈哈刚才厨房着火那一刻你淡定去切菜的样子我能笑一整周！总算加上好友了，你平时晚上是不是也喜欢玩这种不用太卷的欢乐联机呀？',
@@ -576,56 +649,191 @@ export function getPresetPersonasForUserGender(userGender: UserGender): Persona[
 const CURRENT_INTEL_YEAR = new Date().getFullYear();
 const RECENT_INTEL_YEAR_SPAN = `${CURRENT_INTEL_YEAR - 1} ${CURRENT_INTEL_YEAR}`;
 
-export const PRESET_INTEL_TOPICS_BY_GENDER: Record<
-  UserGender,
-  {
-    label: string;
-    category: '游戏同好热点' | '高情商沟通趋势' | '约会场景灵感' | '长期婚恋洞察';
-    query: string;
-  }[]
-> = {
+export const PRESET_INTEL_TOPICS_BY_GENDER: Record<UserGender, PresetIntelTopic[]> = {
   male: [
+    // 1. 游戏同好热点（3个互不重叠的细分方向）
     {
-      label: '当下女性玩家最喜欢的联机游戏与破冰话题',
+      id: 'male-game-coop',
+      label: '双人合作与轻量联机热门新作',
+      focusHint: '盘点近期高口碑双人合作/派对游戏，适合自然发出开黑邀请',
       category: '游戏同好热点',
-      query: `${RECENT_INTEL_YEAR_SPAN} 最受女生欢迎的双人联机游戏 休闲游戏 开黑破冰聊天话题`,
+      query: `${RECENT_INTEL_YEAR_SPAN} 最受女生欢迎的双人合作联机游戏 派对游戏 开黑推荐与破冰切入`,
     },
     {
-      label: '避免“直男说教”与“查户口”的高情商聊天策略',
+      id: 'male-game-culture',
+      label: '女玩家关注的剧情审美与角色共鸣点',
+      focusHint: '从画面、剧情和情绪体验聊游戏，告别纯数值与强度党话术',
+      category: '游戏同好热点',
+      query: `${RECENT_INTEL_YEAR_SPAN} 女性玩家喜欢的游戏剧情 美术审美 角色讨论 同好共鸣话题`,
+    },
+    {
+      id: 'male-game-voice',
+      label: '语音房开黑氛围与局后自然延续',
+      focusHint: '连麦破冰、逆风稳心态不暴躁，局后顺滑过渡到微信日常',
+      category: '游戏同好热点',
+      query: '游戏语音连麦开黑怎么活跃氛围 逆风局情绪稳定 赛后自然加好友聊日常',
+    },
+
+    // 2. 高情商沟通趋势（3个互不重叠的细分方向）
+    {
+      id: 'male-comm-anti-interview',
+      label: '告别查户口与直男说教的自然接话法',
+      focusHint: '掌握问-听-回应-分享循环，让日常聊天像抛接球一样轻松',
       category: '高情商沟通趋势',
-      query: '男生和女生聊天如何避免查户口和说教感 提供情绪价值 实用沟通技巧',
+      query: '男生和女生聊天如何避免查户口和直男说教 轻松松弛感接话技巧',
     },
     {
-      label: '从线上游戏搭子过渡到第一次线下约会的低压力方案',
+      id: 'male-comm-empathy',
+      label: '精准接住情绪：疲惫与吐槽时的温暖回应',
+      focusHint: '对方加班累或连跪郁闷时先共情再陪伴，不条件反射讲道理',
+      category: '高情商沟通趋势',
+      query: '女生吐槽倾诉怎么提供情绪价值 先共情后回应 避免讲道理沟通指南',
+    },
+    {
+      id: 'male-comm-spark',
+      label: '打破纯游戏搭子界限的轻度推拉与夸奖',
+      focusHint: '用具体细节欣赏和适度幽默制造心动张力，拒绝土味油腻',
+      category: '高情商沟通趋势',
+      query: '从游戏搭子突破纯朋友边界 真诚夸女生不油腻 轻度幽默推拉技巧',
+    },
+
+    // 3. 约会场景灵感（3个互不重叠的细分方向）
+    {
+      id: 'male-date-first',
+      label: '游戏搭子首次奔现的低压力邀约方案',
+      focusHint: '短时长、可退出、不尴尬的初见邀约话术与改期体面应对',
       category: '约会场景灵感',
-      query: '游戏搭子奔现 第一次线下约会去哪儿不尴尬 低压力高好感约会安排',
+      query: '线上游戏搭子奔现 第一次线下约会怎么邀约低压力 不尴尬时间安排',
     },
     {
-      label: '游戏爱好者如何找到同频伴侣并经营长期婚姻关系',
+      id: 'male-date-venues',
+      label: '主机馆、桌游咖与主题展特色打卡灵感',
+      focusHint: '结合共同爱好的高氛围约会场所、互动动线与轻餐饮搭配',
+      category: '约会场景灵感',
+      query: `${RECENT_INTEL_YEAR_SPAN} 年轻人约会去哪玩 主机游戏咖啡馆 桌游吧 独立游戏展 约会路线灵感`,
+    },
+    {
+      id: 'male-date-followup',
+      label: '线下约会细节照顾与约后余温升温',
+      focusHint: '现场防冷场小技巧、分寸感体贴细节，以及自然铺垫二次约会',
+      category: '约会场景灵感',
+      query: '第一次线下约会避坑细节 散场后怎么发消息升温 自然邀约第二次见面',
+    },
+
+    // 4. 长期婚恋洞察（3个互不重叠的细分方向）
+    {
+      id: 'male-long-balance',
+      label: '个人游戏独处时间与伴侣陪伴的平衡术',
+      focusHint: '坦诚切分时间块与预期管理，不再因熬夜开黑消耗亲密感',
       category: '长期婚恋洞察',
-      query: '喜欢打游戏的男生如何找同频女朋友 婚恋沟通 游戏与陪伴平衡 关系心理学',
+      query: '恋爱后打游戏与陪女朋友如何平衡 时间管理 亲密关系独处空间协商',
+    },
+    {
+      id: 'male-long-repair',
+      label: '恋爱分歧与冷战期的理性情绪修复策略',
+      focusHint: '把“我对你错”转为“共同解题”，停止防御辩解与翻旧账',
+      category: '长期婚恋洞察',
+      query: '情侣吵架冷战怎么有效沟通修复 避免防御辩解 关系心理学非暴力沟通',
+    },
+    {
+      id: 'male-long-future',
+      label: '走向认真婚姻：消费观、作息与未来共识',
+      focusHint: '从热恋迈向长期稳定伴侣，务实对齐生活节奏与成家规划',
+      category: '长期婚恋洞察',
+      query: '认真恋爱到结婚前必聊话题 消费观家务分工与生活规划对齐 婚姻心理学',
     },
   ],
   female: [
+    // 1. 游戏同好热点
     {
-      label: '当下男女同好最容易破冰升温的合作游戏与话题',
+      id: 'female-game-coop',
+      label: '男女双人合作高口碑联机新作与玩法',
+      focusHint: '挑选低挫败、强互动的双人合作游戏，轻松拉近彼此默契',
       category: '游戏同好热点',
-      query: `${RECENT_INTEL_YEAR_SPAN} 情侣男女双人合作联机游戏 破冰聊天 共同兴趣升温话题`,
+      query: `${RECENT_INTEL_YEAR_SPAN} 情侣男女双人合作联机游戏推荐 轻松配合升温玩法`,
     },
     {
-      label: '如何分辨男生的礼貌客气与真实心动信号，减少内耗',
+      id: 'female-game-culture',
+      label: '热门单机与竞技圈近期热梗及交流语境',
+      focusHint: '快速读懂男生常聊的大作热梗与玩家用语，接话自然不冷场',
+      category: '游戏同好热点',
+      query: `${RECENT_INTEL_YEAR_SPAN} 热门单机与竞技游戏玩家圈热梗 女生和游戏男生共同话题`,
+    },
+    {
+      id: 'female-game-voice',
+      label: '开黑语音并肩作战后顺滑延伸到日常',
+      focusHint: '借局内高光时刻与小趣事，自然从“开黑队友”转入私人分享',
+      category: '游戏同好热点',
+      query: '和有好感的男生游戏开黑后怎么延续微信聊天 从队友过渡到日常互动',
+    },
+
+    // 2. 高情商沟通趋势
+    {
+      id: 'female-comm-signals',
+      label: '分辨礼貌客气与真实心动信号，告别内耗',
+      focusHint: '看清对方真实投入度与回复节奏，不再因简短回复过度脑补',
       category: '高情商沟通趋势',
-      query: '女生和男生聊天如何识别真诚好感信号 减少内耗 保持松弛感与边界沟通',
+      query: '女生如何分辨男生是礼貌客气还是真有好感 减少聊天内耗与焦虑',
     },
     {
-      label: '如何优雅给男生留出线下约会窗口与低压力互动灵感',
+      id: 'female-comm-spark',
+      label: '松弛感回应调侃与优雅释放好感信号',
+      focusHint: '接得住直男冷幽默，落落大方释放善意而不显得迎合讨好',
+      category: '高情商沟通趋势',
+      query: '女生怎么接住男生的幽默调侃 保持松弛感释放好感信号 双向互动技巧',
+    },
+    {
+      id: 'female-comm-boundary',
+      label: '温和表达委屈与个人边界的高情商沟通',
+      focusHint: '告别反话试探与生闷气，清晰温柔地让对方懂你的真实需求',
+      category: '高情商沟通趋势',
+      query: '女生恋爱中如何温和表达需求与边界感 避免反话试探 有效沟通技巧',
+    },
+
+    // 3. 约会场景灵感
+    {
+      id: 'female-date-window',
+      label: '自然给男生留出线下邀约窗口的引导法',
+      focusHint: '巧妙抛出好接的周末生活线索，让双向奔赴毫不刻意尴尬',
       category: '约会场景灵感',
-      query: '女生如何自然引导男生约会 第一次线下见面氛围 轻松双向奔赴约会灵感',
+      query: '女生怎么自然给男生留出约会邀约窗口 轻松引导线下见面话术',
     },
     {
-      label: '从暧昧到长期稳定关系：有效表达需求与情绪磨合',
+      id: 'female-date-venues',
+      label: '适合同好初见的质感咖啡、展览与互动场馆',
+      focusHint: '兼顾安全感、聊天松弛度与拍照/体验氛围的约会地点灵感',
+      category: '约会场景灵感',
+      query: `${RECENT_INTEL_YEAR_SPAN} 第一次约会质感去处 展览 独立咖啡馆 互动体验馆 安全舒适约会灵感`,
+    },
+    {
+      id: 'female-date-followup',
+      label: '首次见面后的恰当反馈与二次约会节奏',
+      focusHint: '约后大方传达开心细节，同时稳住舒适分寸观察对方行动力',
+      category: '约会场景灵感',
+      query: '女生第一次约会结束后怎么回复反馈 自然推进第二次见面的节奏把握',
+    },
+
+    // 4. 长期婚恋洞察
+    {
+      id: 'female-long-security',
+      label: '建立长期安全感：处理社交边界与陪伴期待',
+      focusHint: '把模糊焦虑变成清晰小约定，平衡彼此社交圈与二人专属感',
       category: '长期婚恋洞察',
-      query: '女生恋爱沟通 如何温和表达需求 建立安全感与长期亲密关系 关系心理学',
+      query: '亲密关系如何建立长期安全感 协商伴侣社交与游戏陪伴边界 关系心理学',
+    },
+    {
+      id: 'female-long-repair',
+      label: '争执后的有效磨合：打破讲道理与委屈错位',
+      focusHint: '当对方只拆方案忽略情绪时，如何高效沟通回到同频状态',
+      category: '长期婚恋洞察',
+      query: '情侣吵架男生只讲道理怎么办 情绪需求表达与亲密关系冲突修复',
+    },
+    {
+      id: 'female-long-future',
+      label: '确认关系认真度与长期成家共识的务实对话',
+      focusHint: '自然聊透城市选择、消费习惯与未来规划，不催促也不内耗',
+      category: '长期婚恋洞察',
+      query: '女生如何自然确认男生恋爱认真度 长期婚恋规划消费观与未来共识沟通',
     },
   ],
 };
@@ -679,6 +887,68 @@ export const COMMON_PAIN_POINTS = COMMON_PAIN_POINTS_BY_GENDER.male;
 
 export const SCENARIO_SCRIPTS_BY_GENDER: Record<UserGender, ScenarioScript[]> = {
   male: [
+    // ==================== 阶段 00：线下陌生搭讪 ====================
+    {
+      id: 'stranger_comic_expo_coser',
+      title: '漫展集邮与摊位搭讪',
+      shortTitle: '漫展摊位搭讪',
+      location: '周末大型漫展 · 同人摊位与 Cosplay 摄影区',
+      atmosphere: '素不相识的线下初遇，借周边、痛包或 Cosplay 细节自然开口迈出第一步',
+      recommendedStageId: 'stranger_approach',
+      summary: '在漫展《{{game}}》主题区偶遇气质很合拍的同好女生，你们完全不认识，还没有任何联系方式。',
+      coachingTip: '先从她手里的周边、挂件或刚逛完的展台细节自然搭话，保持礼貌距离，聊热 2–3 轮再借返图或联机自然加微信。',
+      contextTemplate:
+        '【特别阶段 00 · 漫展摊位搭讪】周末大型漫展人声鼎沸，你在《{{game}}》同人摊位旁的休息区看到一位很有同好气质的陌生女生。她包上挂着《{{game}}》限定徽章，正低头翻看刚买的同人本和场刊，你们素不相识、没有任何联系方式。',
+      openingMessageTemplate:
+        '（正把刚淘到的《{{game}}》透卡小心翼翼塞进痛包夹层，抬头往人声鼎沸的主舞台区望了一眼，轻轻揉了揉手腕，暂时没有注意到身旁经过的你）',
+      initialMood: '逛展放松 · 未主动搭话',
+    },
+    {
+      id: 'stranger_expo_queue',
+      title: '游戏展试玩长队破冰',
+      shortTitle: '展台排队搭话',
+      location: '线下游戏展（核聚变/ChinaJoy）· 热门试玩排队区',
+      atmosphere: '同排一条 30 分钟长队的天然共享处境，最容易零压力开启陌生对话',
+      recommendedStageId: 'stranger_approach',
+      summary: '在热门游戏试玩区排队时，前面正好站着一位独自逛展的女生，你们素昧平生。',
+      coachingTip: '利用“同在一条长队里”的天然共同槽点轻松开场，观察她是否愿意接话，不要在她刷手机不想聊时硬凑。',
+      contextTemplate:
+        '【特别阶段 00 · 游戏展试玩长队】周末线下游戏展的《{{game}}》试玩区大排长龙，预计还要排三十多分钟。站在你斜前方的陌生女生独自逛展，正踮脚看着前面大屏幕里的实机试玩画面，你们互不相识。',
+      openingMessageTemplate:
+        '（看着大屏幕上试玩玩家刚翻车的画面忍不住轻笑了一下，又瞥了眼面前拐了两道弯的排队栏杆，安静地把号牌插回帆布包外袋，保持着礼貌的距离）',
+      initialMood: '排队放松 · 未主动搭话',
+    },
+    {
+      id: 'stranger_hobby_popup',
+      title: '线下快闪店/书店偶遇',
+      shortTitle: '快闪店偶遇搭讪',
+      location: '周末城市商圈 · 游戏主题快闪店 / 独立书店周边架',
+      atmosphere: '比漫展更安静的日常线下空间，考验分寸感、观察力与低压力自然收尾',
+      recommendedStageId: 'stranger_approach',
+      summary: '在周末游戏快闪店或书店设定集货架前，遇到正挑同一款作品周边的陌生女生。',
+      coachingTip: '安静场景声音要轻、站位留半米以上安全距离，用真诚具体的作品看法切入，绝不堵路或一上来就要联系方式。',
+      contextTemplate:
+        '【特别阶段 00 · 快闪店/书店偶遇】周末午后，你在一家游戏美术主题快闪店的设定集货架前闲逛。旁边一位素不相识的女生刚好也在翻看《{{game}}》的官方设定画册，环境安静舒适，你们还没有说过一句话。',
+      openingMessageTemplate:
+        '（正把两款不同封面的《{{game}}》立牌拿在手里左右比划，似乎有点选择困难；余光瞥见旁边也有人在看同一排货架，便礼貌地往旁边稍稍让出半步位置，没有说话）',
+      initialMood: '专注挑选 · 礼貌留白',
+    },
+    {
+      id: 'stranger_party_gathering',
+      title: '线下聚会/桌游拼桌破冰',
+      shortTitle: '聚会拼桌搭话',
+      location: '周末朋友攒局 · 桌游吧 / 主题沙龙拼桌茶歇区',
+      atmosphere: '朋友带朋友的半熟聚会现场，同桌落单或茶歇空档自然开启陌生对话，最考验松弛感与防冷场能力',
+      recommendedStageId: 'stranger_approach',
+      summary: '周末朋友组织的线下聚会/桌游拼桌局，对面新来的一位陌生女生只认识局主，正安静低头喝饮料，你们还没说过话。',
+      coachingTip: '利用茶歇或开局前空档，顺着现场零食、桌游规则或同好挂件自然寒暄，先帮她降低在陌生聚会里的局促感，再慢慢聊开。',
+      contextTemplate:
+        '【特别阶段 00 · 线下聚会/桌游拼桌】周末傍晚的朋友聚会兼桌游拼桌局，人还没到齐。坐在你斜对面的陌生女生是被局主临时拉来凑局的新面孔，手里端着冰美式、包上隐约露出《{{game}}》主题挂件，你们素不相识、没有任何联系方式。',
+      openingMessageTemplate:
+        '（安静地坐在桌角小口喝着冰美式，手指轻轻翻过桌边的桌游说明书，察觉有人落座在斜对面，只抬头礼貌地点了下头便继续看规则卡，等着开局）',
+      initialMood: '略微拘谨 · 礼貌观望',
+    },
+
     // ==================== 阶段 01：初识破冰 ====================
     {
       id: 'coop_squad_encounter',
@@ -915,6 +1185,68 @@ export const SCENARIO_SCRIPTS_BY_GENDER: Record<UserGender, ScenarioScript[]> = 
     },
   ],
   female: [
+    // ==================== 阶段 00：线下陌生搭讪 ====================
+    {
+      id: 'f_stranger_comic_expo_booth',
+      title: '漫展展台与同人摊搭讪',
+      shortTitle: '漫展摊位搭讪',
+      location: '周末大型漫展 · 官方展台与同人周边区',
+      atmosphere: '素不相识的线下初遇，大方自然地借周边细节或现场活动开启第一步',
+      recommendedStageId: 'stranger_approach',
+      summary: '在漫展《{{game}}》主题展台偶遇气质清爽、审美在线的陌生同好男生，你们还没有任何联系方式。',
+      coachingTip: '落落大方地从他的周边、相机或现场打卡任务自然开口，观察他的礼貌度与接话诚意，聊得投机再顺手互加微信。',
+      contextTemplate:
+        '【特别阶段 00 · 漫展摊位搭讪】周末大型漫展的《{{game}}》主题展台外，你注意到一位气质干净、背着相机包、包上挂着《{{game}}》徽章的陌生男生正在翻看打卡集章册。你们完全不认识，还没有任何联系方式。',
+      openingMessageTemplate:
+        '（合上集章册顺着展馆指引抬头看了一眼，注意到你也刚从《{{game}}》展台走出来，保持一臂距离礼貌笑了一下搭话）打扰一下，我看你手里拿的是刚领的无料袋，请问里面的集章点现在还要排很久吗？',
+      initialMood: '礼貌主动 · 逛展偶遇',
+    },
+    {
+      id: 'f_stranger_expo_queue',
+      title: '游戏展试玩长队搭话',
+      shortTitle: '展台排队搭话',
+      location: '线下游戏展（核聚变/ChinaJoy）· 热门试玩排队区',
+      atmosphere: '同排一条长队的天然共享处境，对方礼貌开口搭话或你大方接话，轻松测试彼此是否同频',
+      recommendedStageId: 'stranger_approach',
+      summary: '在热门游戏试玩区排队时，旁边独自逛展的同好男生看着大屏幕顺口向你搭话，你们素昧平生。',
+      coachingTip: '先通过他的距离感与措辞判断礼貌度，觉得顺眼就顺着试玩话题轻松接球，没兴趣也可随时礼貌收尾。',
+      contextTemplate:
+        '【特别阶段 00 · 游戏展试玩长队】周末线下游戏展的《{{game}}》试玩区排队预计要等四十分钟。排在你旁边的陌生男生正盯着展台大屏幕里的实机演示，见刚才那位玩家差一滴血翻车，笑着转头朝你这边轻声搭了一句。',
+      openingMessageTemplate:
+        '（看着大屏幕上试玩玩家差一滴血被 Boss 带走，忍不住轻笑一声，侧身保持礼貌距离朝你顺口说了一句）哇，刚才那波贪刀太真实了……你也是专门冲着《{{game}}》新试玩版过来排队的吗？',
+      initialMood: '轻松友善 · 主动搭话',
+    },
+    {
+      id: 'f_stranger_hobby_popup',
+      title: '线下快闪店/桌游市集偶遇',
+      shortTitle: '快闪店偶遇搭讪',
+      location: '周末城市商圈 · 游戏主题快闪店 / 独立书店周边架',
+      atmosphere: '安静惬意的日常线下活动空间，自然大方又不刻意地迈出认识第一步',
+      recommendedStageId: 'stranger_approach',
+      summary: '在周末游戏快闪店或书店设定集展台前，旁边也在看《{{game}}》画册的陌生男生温和让出半步并礼貌寒暄。',
+      coachingTip: '安静场景重点观察对方的音量与边界感；若对方得体有礼，可以大方分享一两句作品看法再决定是否继续聊。',
+      contextTemplate:
+        '【特别阶段 00 · 快闪店/书店偶遇】周末下午，你在城市商圈的一家游戏与独立艺术快闪店闲逛。同一排《{{game}}》设定集货架前，一位素不相识的男生正在翻看限量画册，见你走过来便温和地往旁边让出半步。',
+      openingMessageTemplate:
+        '（礼貌往旁边让出半步空间，把刚放回架上的画册稍微扶正，轻声带笑地问了一句）不好意思我刚占了半边位置——这本《{{game}}》设定集里后面的场景草图还挺细的，你也在挑这版吗？',
+      initialMood: '温和有礼 · 自然寒暄',
+    },
+    {
+      id: 'f_stranger_party_gathering',
+      title: '朋友聚会/桌游拼桌破冰',
+      shortTitle: '聚会拼桌搭话',
+      location: '周末朋友攒局 · 桌游吧 / 主题沙龙茶歇区',
+      atmosphere: '朋友带朋友的线下聚会现场，开局前轻松破冰、避免尬坐，自然试探彼此是否合拍',
+      recommendedStageId: 'stranger_approach',
+      summary: '周末朋友组织的桌游拼桌聚会，旁边新来的陌生男生刚落座，笑着拿桌游规则卡先向你打了招呼。',
+      coachingTip: '顺着他抛出的轻松吐槽自然接话，既能化解拼桌冷场，也能很快观察他的幽默感与沟通诚意。',
+      contextTemplate:
+        '【特别阶段 00 · 线下聚会/桌游拼桌】周末傍晚朋友攒的线下桌游聚会，人还没到齐。坐在你旁边的陌生男生是朋友的同事，手机壳上贴着《{{game}}》贴纸，翻完桌上的新手规则卡后抬头笑着先朝你开了口。',
+      openingMessageTemplate:
+        '（把密密麻麻的桌游新手规则卡往桌中放了放，抬头冲刚坐下的你礼貌笑了一下）你好呀，我也是被局主临时拉来凑数的——这规则写得跟项目文档一样长，你之前玩过这款吗？',
+      initialMood: '松弛礼貌 · 主动破冰',
+    },
+
     // ==================== 阶段 01：初识破冰 ====================
     {
       id: 'f_coop_squad_encounter',

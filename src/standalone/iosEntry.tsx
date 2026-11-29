@@ -27,6 +27,20 @@ import {
   type IosStandaloneConfig,
 } from './iosStandaloneApi';
 
+type OfflineLoaderController = {
+  setProgress?: (percent: number, stage?: string) => void;
+  finish?: () => void;
+};
+
+function getOfflineLoader(): OfflineLoaderController | null {
+  if (typeof window === 'undefined') return null;
+  const loader = (window as unknown as { __TONGPIN_OFFLINE_LOADER__?: OfflineLoaderController })
+    .__TONGPIN_OFFLINE_LOADER__;
+  return loader && typeof loader === 'object' ? loader : null;
+}
+
+getOfflineLoader()?.setProgress?.(90, '正在初始化离线拦截引擎与内置知识库...');
+
 // Install /api/* standalone runtime interceptor BEFORE mounting React
 installIosStandaloneFetchInterceptor();
 
@@ -55,6 +69,8 @@ if (typeof window !== 'undefined') {
   }
 }
 
+getOfflineLoader()?.setProgress?.(95, '正在渲染演练室主界面...');
+
 function IosOfflineControlShell() {
   const [cfg, setCfg] = useState<IosStandaloneConfig>(() => getIosStandaloneConfig());
   const [open, setOpen] = useState(false);
@@ -72,6 +88,16 @@ function IosOfflineControlShell() {
     return subscribeIosConfig(() => {
       setCfg(getIosStandaloneConfig());
     });
+  }, []);
+
+  useEffect(() => {
+    const loader = getOfflineLoader();
+    if (!loader) return;
+    loader.setProgress?.(98, '界面就绪，正在进入演练室...');
+    const rafId = window.requestAnimationFrame(() => {
+      loader.finish?.();
+    });
+    return () => window.cancelAnimationFrame(rafId);
   }, []);
 
   const openModal = () => {
@@ -188,7 +214,10 @@ function IosOfflineControlShell() {
   return (
     <div className="min-h-screen flex flex-col">
       {/* Compact iOS Standalone Status Strip */}
-      <div className="sticky top-0 z-50 bg-[#0F172A] text-white border-b border-white/10 px-3 py-2">
+      <div
+        data-ios-standalone-bar
+        className="sticky top-0 z-50 bg-[#0F172A] text-white border-b border-white/10 px-3 py-2"
+      >
         <div className="max-w-7xl mx-auto flex items-center justify-between gap-2 text-xs">
           <div className="flex items-center gap-2 min-w-0">
             <Smartphone className="w-3.5 h-3.5 text-sky-400 shrink-0" />

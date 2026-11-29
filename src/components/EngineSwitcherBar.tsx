@@ -17,8 +17,8 @@ const DEFAULT_ENGINES: EngineOptionInfo[] = [
   {
     id: 'auto',
     label: '自动容灾',
-    modelName: 'gemini-4-hydrogen -> gemini-3.1-flash-lite',
-    description: '优先使用主力通道，遇到 503 拥堵自动重试并切换可用备用通道',
+    modelName: '正在检测可用通道...',
+    description: '自动优先路由到当前已配置的主力通道，遇限流或拥堵时无缝切换备用通道',
     available: false,
     supportsWebSearch: true,
     setupHint: '请在项目根目录 .env 文件或部署平台的环境变量中配置任意可用 API 密钥后刷新页面。',
@@ -91,7 +91,7 @@ export function EngineSwitcherBar({
   };
 
   return (
-    <div className="hidden md:block bg-white border-b border-[#E4E7EC]">
+    <div data-engine-switcher-bar className="hidden md:block bg-white border-b border-[#E4E7EC]">
       <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-2.5 space-y-2">
         <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-2.5">
           <div className="flex flex-wrap items-center gap-3 min-w-0">

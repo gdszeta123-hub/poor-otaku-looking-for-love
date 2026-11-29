@@ -105,6 +105,7 @@ export type RelationshipGoal =
   | 'serious_marriage';
 
 export type TrainingStageId =
+  | 'stranger_approach'
   | 'icebreaker'
   | 'shared_interest'
   | 'playful_spark'
@@ -179,6 +180,31 @@ export interface HobbyKnowledgeSyncResult {
   fallbackTriggered?: boolean;
 }
 
+export type PersonalityTraitId =
+  | 'tsundere'
+  | 'yujie'
+  | 'socially_anxious'
+  | 'esports_straight'
+  | 'warm_healer'
+  | 'witty_banter'
+  | 'slow_burn'
+  | 'sunshine_extrovert'
+  | 'rational_geek'
+  | 'clingy_soft';
+
+export type TraitFeedbackPolarity = 'resonated' | 'neutral' | 'clashed';
+
+export interface TraitTriggerFeedback {
+  traitId: PersonalityTraitId;
+  traitLabel: string;
+  polarity: TraitFeedbackPolarity;
+  alignmentScore: number; // 0-100 用户语气与性格标签的配合度
+  triggerTitle: string; // 如：傲娇破防 · 口硬心软
+  feedbackEffect: string; // 本轮触发的特定交互反馈说明
+  userToneRead: string; // 判定出的用户对话语气
+  bonusAffinityDelta?: number; // 标签属性带来的好感修正参考（-3 ~ +3）
+}
+
 export interface Persona {
   id: string;
   gender?: UserGender; // Persona's own gender ('female' for male edition, 'male' for female edition)
@@ -196,6 +222,7 @@ export interface Persona {
   turnOffs: string[];
   relationshipExpectation: string;
   difficulty: '温和友好' | '中等真实' | '高门槛慢热';
+  personalityTraits?: PersonalityTraitId[];
   defaultOpenings: Record<TrainingStageId, { context: string; firstMessage: string }>;
   isCustom?: boolean;
 }
@@ -233,6 +260,7 @@ export interface SmartIcebreakerSuggestion {
   text: string;
   whyItFits: string;
   citedIntelTopic?: string;
+  bodyLanguageTip?: string;
 }
 
 export interface SmartIcebreakerResult {
@@ -290,15 +318,69 @@ export interface ScenarioScript {
   initialMood: string;
 }
 
+export interface ChatSticker {
+  id: string;
+  emoji: string;
+  label: string;
+  tone: string;
+}
+
+export interface ChatVoiceNote {
+  durationSec: number;
+  transcript: string;
+  waveform: number[];
+  played?: boolean;
+}
+
+export interface ChatReplyReference {
+  messageId: string;
+  senderName: string;
+  textPreview: string;
+}
+
+export type MessageDeliveryStatus = 'sent' | 'read' | 'busy_later';
+
+export type PersonaReplyDelayStyle = 'instant' | 'normal' | 'busy_pause';
+
+export type OfflineDistanceSignal = 'open' | 'cautious' | 'retreating';
+
+export type OfflineApproachPhaseId = 'observe' | 'initiate' | 'exit';
+
+export interface AwkwardRecoveryOption {
+  branchLabel: string;
+  situation: string;
+  postureTip: string;
+  line: string;
+  whyItWorks: string;
+}
+
+export interface OfflineBodyLanguageFeedback {
+  postureCue: string;
+  distanceSignal: OfflineDistanceSignal;
+  socialComfort: number;
+  suggestedBodyCue: string;
+  awkwardRecoveryOptions?: AwkwardRecoveryOption[];
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'persona' | 'system';
   text: string;
   timestamp: string;
   sentAtMs?: number;
+  messageType?: 'text' | 'sticker' | 'voice';
+  sticker?: ChatSticker;
+  voiceNote?: ChatVoiceNote;
+  replyTo?: ChatReplyReference;
+  deliveryStatus?: MessageDeliveryStatus;
+  isRecalledNotice?: boolean;
+  isBurstContinuation?: boolean;
+  isSceneObservation?: boolean;
   innerThought?: string;
   moodLabel?: string;
   affinityDelta?: number;
+  traitFeedback?: TraitTriggerFeedback;
+  offlineBodyLanguage?: OfflineBodyLanguageFeedback;
   coachAnalysis?: CoachAnalysis;
   twistEvent?: RandomEventTwist;
 }
@@ -308,10 +390,27 @@ export interface WebIntelSource {
   uri: string;
 }
 
+export type WebIntelCategory =
+  | '游戏同好热点'
+  | '高情商沟通趋势'
+  | '约会场景灵感'
+  | '长期婚恋洞察'
+  | '自定义研习';
+
+export interface PresetIntelTopic {
+  id: string;
+  label: string;
+  focusHint: string;
+  category: Exclude<WebIntelCategory, '自定义研习'>;
+  query: string;
+}
+
 export interface WebIntelItem {
   id: string;
   topic: string;
-  category: '游戏同好热点' | '高情商沟通趋势' | '约会场景灵感' | '长期婚恋洞察' | '自定义研习';
+  category: WebIntelCategory;
+  presetId?: string;
+  sourceQuery?: string;
   summary: string;
   keyTakeaways: string[];
   conversationHooks: string[];
@@ -319,6 +418,17 @@ export interface WebIntelItem {
   sources: WebIntelSource[];
   learnedAt: string;
   enabledInTraining: boolean;
+}
+
+export interface WebIntelCurateReport {
+  originalCount: number;
+  curatedCount: number;
+  mergedCount: number;
+  prunedCount: number;
+  recategorizedCount: number;
+  summaryNote: string;
+  actions: string[];
+  curatedAt: string;
 }
 
 export interface SkillDocSummary {

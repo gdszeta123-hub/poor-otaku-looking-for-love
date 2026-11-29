@@ -376,10 +376,12 @@ export async function fetchLatestModelsCatalog(
         : PROVIDER_BASE_URLS[provider] || '';
 
     if (compatKey && directBase && provider !== 'gemini' && provider !== 'deepseek') {
+      const isAnthropicBase =
+        provider === 'anthropic' || /anthropic\.com/i.test(directBase);
       const live = await fetchOpenAICompatModelsEndpoint(
         directBase,
         compatKey,
-        provider === 'anthropic'
+        isAnthropicBase
       );
       if (live.length > 0) {
         const result: LiveModelCatalogResult = {

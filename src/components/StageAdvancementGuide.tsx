@@ -22,7 +22,14 @@ export function StageAdvancementGuide({
   onSelectStage,
 }: StageAdvancementGuideProps) {
   const [isExpanded, setIsExpanded] = useState(true);
-  const progressPercent = ((currentStage.order - 1) / (TRAINING_STAGES.length - 1)) * 100;
+  const currentIndex = Math.max(
+    0,
+    TRAINING_STAGES.findIndex((s) => s.id === currentStage.id)
+  );
+  const progressPercent =
+    TRAINING_STAGES.length > 1
+      ? (currentIndex / (TRAINING_STAGES.length - 1)) * 100
+      : 0;
 
   return (
     <section
@@ -37,8 +44,16 @@ export function StageAdvancementGuide({
             <h3 className="text-xs font-semibold text-[#111827] whitespace-nowrap">
               阶段进阶指南
             </h3>
-            <span className="font-mono-num text-[11px] font-medium text-[#2554C7] bg-[#EEF3FC] px-1.5 py-0.5 rounded whitespace-nowrap">
-              第 {currentStage.order}/{TRAINING_STAGES.length} 站
+            <span
+              className={`font-mono-num text-[11px] font-medium px-1.5 py-0.5 rounded whitespace-nowrap ${
+                currentStage.order === 0
+                  ? 'text-[#B45309] bg-[#FEF3C7]'
+                  : 'text-[#2554C7] bg-[#EEF3FC]'
+              }`}
+            >
+              {currentStage.order === 0
+                ? '特别前哨 · 00站'
+                : `第 ${currentStage.order}/5 站`}
             </span>
           </div>
 
@@ -57,7 +72,7 @@ export function StageAdvancementGuide({
           </button>
         </div>
 
-        {/* 5-Stage Love Journey Stepper */}
+        {/* 6-Stage Love Journey Stepper (Special 00 + 01~05) */}
         <div className="pt-0.5">
           <div className="relative px-1">
             {/* Connecting track */}
@@ -71,10 +86,11 @@ export function StageAdvancementGuide({
               style={{ width: `calc((100% - 2rem) * ${progressPercent / 100})` }}
             />
 
-            <div className="relative grid grid-cols-5 gap-1">
-              {TRAINING_STAGES.map((st) => {
+            <div className="relative grid grid-cols-6 gap-1">
+              {TRAINING_STAGES.map((st, idx) => {
                 const isCurrent = st.id === currentStage.id;
-                const isPassed = st.order < currentStage.order;
+                const isPassed = idx < currentIndex;
+                const isZero = st.order === 0;
                 return (
                   <button
                     key={st.id}
@@ -87,18 +103,24 @@ export function StageAdvancementGuide({
                     <span
                       className={`w-6 h-6 rounded-full flex items-center justify-center text-[10px] font-mono-num font-semibold border transition-all ${
                         isCurrent
-                          ? 'bg-[#2554C7] border-[#2554C7] text-white ring-4 ring-[#2554C7]/15'
+                          ? isZero
+                            ? 'bg-[#D97706] border-[#D97706] text-white ring-4 ring-[#D97706]/15'
+                            : 'bg-[#2554C7] border-[#2554C7] text-white ring-4 ring-[#2554C7]/15'
                           : isPassed
                             ? 'bg-[#EEF3FC] border-[#2554C7] text-[#2554C7] group-hover:bg-[#DCE7FA]'
-                            : 'bg-white border-[#CBD5E1] text-[#94A3B8] group-hover:border-[#2554C7] group-hover:text-[#2554C7]'
+                            : isZero
+                              ? 'bg-[#FFFBEB] border-[#F59E0B] text-[#B45309] group-hover:bg-[#FEF3C7]'
+                              : 'bg-white border-[#CBD5E1] text-[#94A3B8] group-hover:border-[#2554C7] group-hover:text-[#2554C7]'
                       }`}
                     >
-                      {isPassed ? <Check className="w-3 h-3" /> : st.order}
+                      {isPassed ? <Check className="w-3 h-3" /> : isZero ? '00' : st.order}
                     </span>
                     <span
                       className={`text-[11px] leading-tight whitespace-nowrap transition-colors ${
                         isCurrent
-                          ? 'font-semibold text-[#1D429E]'
+                          ? isZero
+                            ? 'font-semibold text-[#B45309]'
+                            : 'font-semibold text-[#1D429E]'
                           : isPassed
                             ? 'font-medium text-[#475569] group-hover:text-[#1D429E]'
                             : 'text-[#64748B] group-hover:text-[#111827]'

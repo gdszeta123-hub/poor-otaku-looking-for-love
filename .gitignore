@@ -11,5 +11,7 @@ Thumbs.db
 .node/
 public/assets/aistudio/
 release/
+dev-dist/
+.offline-build-tmp/
 .vscode/
 .idea/

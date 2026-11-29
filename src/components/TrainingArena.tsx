@@ -7,6 +7,8 @@ import {
   CheckCircle2,
   ChevronDown,
   Clapperboard,
+  Clock,
+  CornerUpLeft,
   Dices,
   Download,
   Eye,
@@ -19,15 +21,20 @@ import {
   Globe,
   Heart,
   HelpCircle,
+  LifeBuoy,
   Lightbulb,
   Loader2,
   MapPin,
+  Maximize2,
+  Mic,
+  Minimize2,
   NotebookPen,
   Plus,
   RotateCcw,
   Send,
   Shuffle,
   SlidersHorizontal,
+  Smile,
   TrendingDown,
   TrendingUp,
   X,
@@ -43,15 +50,31 @@ import {
   resolveScriptOpening,
 } from '../data/presets';
 import { extractSessionDynamicStats } from '../data/dynamicBadges';
+import {
+  buildVoiceWaveform,
+  estimateVoiceDurationSec,
+  findChatStickerById,
+  splitReplyIntoNaturalBubbles,
+  type ChatStickerItem,
+} from '../data/chatStickers';
+import {
+  PERSONALITY_TRAITS,
+  resolvePersonaTraits,
+} from '../data/personalityTraits';
 import type {
   ApiEngineId,
   ChatMessage,
+  ChatReplyReference,
   CoachAnalysis,
   CoachDimensionScores,
   DebriefTriggerReason,
   DynamicBadgeSessionSnapshot,
   HobbyKnowledgeEntry,
+  OfflineApproachPhaseId,
+  OfflineBodyLanguageFeedback,
   Persona,
+  PersonaReplyDelayStyle,
+  PersonalityTraitId,
   PracticeNote,
   PracticeNoteCategory,
   RandomEventTwist,
@@ -63,11 +86,29 @@ import type {
   SmartIcebreakerSuggestion,
   ToneStyleId,
   TrainingStageId,
+  TraitTriggerFeedback,
   UserGender,
   UserProfile,
   WebIntelItem,
 } from '../types/training';
 import { AvatarImage } from './AvatarImage';
+import {
+  StickerBubble,
+  StickerPickerPopover,
+  VoiceMessageBubble,
+} from './ChatRealismWidgets';
+import {
+  AwkwardRescueDrawer,
+  OfflineApproachFlowBar,
+  OfflineBodyLanguageCard,
+  OfflineSceneObservationCard,
+} from './OfflineApproachWidgets';
+import {
+  PersonalityTraitIconStrip,
+  TraitFeedbackBanner,
+  TraitInspectorPanel,
+  TraitVisualIcon,
+} from './PersonalityTraitWidgets';
 import { PerformanceRadarChart } from './PerformanceRadarChart';
 import { ConversationRhythmPanel } from './ConversationRhythmPanel';
 import { DeepDebriefModal } from './DeepDebriefModal';
@@ -90,6 +131,7 @@ import {
 import { useViewportLayout, type ViewportMode } from '../hooks/useViewportLayout';
 
 const ROUND_TARGET_TURNS = 5;
+const REALISTIC_PACING_STORAGE_KEY = 'tongpin_realistic_pacing_v1';
 
 async function parseApiJson<T>(res: Response, fallbackError: string): Promise<T & { error?: string }> {
   const rawText = await res.text();
@@ -150,6 +192,8 @@ interface TrainingArenaProps {
   onDeletePersona: (personaId: string) => void;
   onRestorePersona: (persona: Persona) => void;
   onRestoreAllPresets: () => void;
+  personaTraitOverrides?: Record<string, PersonalityTraitId[]>;
+  onUpdatePersonaTraits?: (personaId: string, traits: PersonalityTraitId[] | null) => void;
   onSaveDebrief: (debrief: SessionDebrief) => void;
   onRecordTurnPerformance: (payload: {
     stageId: TrainingStageId;
@@ -175,6 +219,8 @@ interface TrainingArenaProps {
 
 function getInitialAffinity(stageId: TrainingStageId): number {
   switch (stageId) {
+    case 'stranger_approach':
+      return 26;
     case 'icebreaker':
       return 38;
     case 'shared_interest':
@@ -192,7 +238,8 @@ function getInitialAffinity(stageId: TrainingStageId): number {
 
 function getEffectiveInitialAffinity(stageId: TrainingStageId, difficultyBoost: boolean): number {
   const base = getInitialAffinity(stageId);
-  return difficultyBoost ? Math.max(25, base - 6) : base;
+  const floor = stageId === 'stranger_approach' ? 18 : 25;
+  return difficultyBoost ? Math.max(floor, base - 6) : base;
 }
 
 export function TrainingArena({
@@ -217,6 +264,8 @@ export function TrainingArena({
   onDeletePersona,
   onRestorePersona,
   onRestoreAllPresets,
+  personaTraitOverrides,
+  onUpdatePersonaTraits,
   onSaveDebrief,
   onRecordTurnPerformance,
   onEvaluateSessionDynamicBadges,
@@ -229,6 +278,9 @@ export function TrainingArena({
   const isMobileViewport = viewportMode === 'mobile';
   const persona = personas.find((p) => p.id === selectedPersonaId) ?? personas[0];
   const stage = TRAINING_STAGES.find((s) => s.id === selectedStageId) ?? TRAINING_STAGES[0];
+  const isOfflineApproachStage = stage.id === 'stranger_approach';
+  const activePersonaTraits = resolvePersonaTraits(persona);
+  const hasPersonaTraitOverride = Boolean(personaTraitOverrides?.[persona.id]?.length);
   const activeIntelCount = intelItems.filter((i) => i.enabledInTraining).length;
   const isFemaleUser = userProfile.gender === 'female';
   const targetRoleLabel = isFemaleUser ? '男性' : '女性';
@@ -239,6 +291,7 @@ export function TrainingArena({
 
   const buildInitialMessages = (targetPersona: Persona, targetStageId: TrainingStageId): ChatMessage[] => {
     const opening = targetPersona.defaultOpenings[targetStageId] ?? targetPersona.defaultOpenings.icebreaker;
+    const isMaleOfflineOpening = targetStageId === 'stranger_approach' && !isFemaleUser;
     return [
       {
         id: `sys-${Date.now()}`,
@@ -250,7 +303,13 @@ export function TrainingArena({
         id: `open-${Date.now() + 1}`,
         role: 'persona',
         text: opening.firstMessage,
-        moodLabel: '自然开启对话',
+        isSceneObservation: isMaleOfflineOpening,
+        moodLabel:
+          targetStageId === 'stranger_approach'
+            ? isFemaleUser
+              ? '礼貌搭话'
+              : '未主动搭话'
+            : '自然开启对话',
         timestamp: new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }),
         sentAtMs: Date.now(),
       },
@@ -315,9 +374,82 @@ export function TrainingArena({
     }
   }, [showAffinity]);
 
+  const [isFocusMode, setIsFocusMode] = useState<boolean>(false);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (isFocusMode) {
+      root.classList.add('arena-focus-mode');
+    } else {
+      root.classList.remove('arena-focus-mode');
+    }
+    return () => {
+      root.classList.remove('arena-focus-mode');
+    };
+  }, [isFocusMode]);
+
+  useEffect(() => {
+    if (!isFocusMode) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsFocusMode(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isFocusMode]);
+
+  const handleToggleFocusMode = () => {
+    setIsFocusMode((prev) => {
+      const next = !prev;
+      if (next) {
+        setDrillStarted(true);
+        setMobileTab('chat');
+        setShowExportMenu(false);
+        setShowMobileSetupSheet(false);
+        setShowMobileToolsSheet(false);
+        setIsIcebreakerOpen(false);
+        setIsStickerPickerOpen(false);
+        window.requestAnimationFrame(() => {
+          composerInputRef.current?.focus();
+        });
+      }
+      return next;
+    });
+  };
+
   const [inputText, setInputText] = useState('');
   const [isSending, setIsSending] = useState(false);
   const [chatError, setChatError] = useState<string | null>(null);
+
+  // Realistic two-person chat states: multi-bubble burst, quote-reply, stickers/voice, busy-pause pacing
+  const [realisticPacingEnabled, setRealisticPacingEnabled] = useState<boolean>(() => {
+    try {
+      const stored = localStorage.getItem(REALISTIC_PACING_STORAGE_KEY);
+      return stored === null ? true : stored === 'true';
+    } catch {
+      return true;
+    }
+  });
+  const [isBurstTyping, setIsBurstTyping] = useState(false);
+  const [typingHintText, setTypingHintText] = useState<string | null>(null);
+  const [replyTarget, setReplyTarget] = useState<ChatReplyReference | null>(null);
+  const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
+  const [isStickerPickerOpen, setIsStickerPickerOpen] = useState(false);
+  const [isVoiceComposerMode, setIsVoiceComposerMode] = useState(false);
+  const [busyPauseState, setBusyPauseState] = useState<{
+    reason: string;
+    remainingSec: number;
+    pendingUserMsgId: string;
+  } | null>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(REALISTIC_PACING_STORAGE_KEY, String(realisticPacingEnabled));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [realisticPacingEnabled]);
 
   // Scenario script, tone style & random generation elements state
   const [toneStyle, setToneStyle] = useState<ToneStyleId>('default');
@@ -331,6 +463,9 @@ export function TrainingArena({
     null
   );
   const [isTriggeringTwist, setIsTriggeringTwist] = useState<boolean>(false);
+  const openingAbortRef = useRef<AbortController | null>(null);
+  const openingRequestSeqRef = useRef<number>(0);
+  const recentScriptOpeningsRef = useRef<Record<string, string[]>>({});
 
   const activeScript: ScenarioScript | null =
     stageScenarioScripts.find((s) => s.id === activeScriptId) ?? null;
@@ -385,7 +520,58 @@ export function TrainingArena({
   const [customMbti, setCustomMbti] = useState('INFP');
   const [customGames, setCustomGames] = useState('');
   const [customStyle, setCustomStyle] = useState('');
+  const [customTraits, setCustomTraits] = useState<PersonalityTraitId[]>([
+    'tsundere',
+    'warm_healer',
+  ]);
   const [lastDeletedPersona, setLastDeletedPersona] = useState<Persona | null>(null);
+
+  // Personality Trait Tag Inspector & Dynamic Trigger State
+  const [isTraitInspectorOpen, setIsTraitInspectorOpen] = useState(false);
+  const [focusedTraitId, setFocusedTraitId] = useState<PersonalityTraitId | null>(null);
+  const [lastTraitFeedback, setLastTraitFeedback] = useState<TraitTriggerFeedback | null>(null);
+
+  // Stage 00 Offline Approach: Three-phase flow (环境观察 / 话题启动 / 礼貌撤离), body-language feedback & awkwardness rescue drawer state
+  const [offlineApproachPhase, setOfflineApproachPhase] =
+    useState<OfflineApproachPhaseId>('observe');
+  const [isAwkwardRescueOpen, setIsAwkwardRescueOpen] = useState(false);
+  const [latestOfflineBodyLanguage, setLatestOfflineBodyLanguage] =
+    useState<OfflineBodyLanguageFeedback | null>(null);
+
+  useEffect(() => {
+    if (isOfflineApproachStage) {
+      setIsStickerPickerOpen(false);
+      setIsVoiceComposerMode(false);
+      setOfflineApproachPhase('observe');
+    } else {
+      setIsAwkwardRescueOpen(false);
+      setLatestOfflineBodyLanguage(null);
+      setOfflineApproachPhase('observe');
+    }
+  }, [isOfflineApproachStage]);
+
+  const handleOpenTraitInspector = (traitId: PersonalityTraitId) => {
+    setFocusedTraitId(traitId);
+    setIsTraitInspectorOpen((prev) => (prev && focusedTraitId === traitId ? false : true));
+  };
+
+  const handleTogglePersonaTrait = (traitId: PersonalityTraitId) => {
+    if (!onUpdatePersonaTraits) return;
+    const currentIds = activePersonaTraits.map((t) => t.id);
+    let nextIds: PersonalityTraitId[];
+    if (currentIds.includes(traitId)) {
+      if (currentIds.length <= 1) return;
+      nextIds = currentIds.filter((id) => id !== traitId);
+    } else {
+      if (currentIds.length >= 3) return;
+      nextIds = [...currentIds, traitId];
+    }
+    onUpdatePersonaTraits(persona.id, nextIds);
+  };
+
+  const handleResetPersonaTraits = () => {
+    onUpdatePersonaTraits?.(persona.id, null);
+  };
 
   // Export transcript dropdown state
   const [showExportMenu, setShowExportMenu] = useState(false);
@@ -408,7 +594,16 @@ export function TrainingArena({
   const [icebreakerError, setIcebreakerError] = useState<string | null>(null);
   const [isIcebreakerOpen, setIsIcebreakerOpen] = useState(false);
 
+  const chatStreamRef = useRef<HTMLDivElement | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
+  const messagesRef = useRef<ChatMessage[]>(messages);
+  messagesRef.current = messages;
+  const deliverySessionRef = useRef<number>(0);
+  const deliveryTimersRef = useRef<number[]>([]);
+  const skipBusyPauseRef = useRef<(() => void) | null>(null);
+  const highlightMsgTimerRef = useRef<number | null>(null);
+  const prevMessageCountRef = useRef<number>(messages.length);
+  const prevLastMessageIdRef = useRef<string | null>(messages[messages.length - 1]?.id ?? null);
   const composerInputRef = useRef<HTMLTextAreaElement | null>(null);
   const personaRowRef = useRef<HTMLDivElement | null>(null);
   const stageRowRef = useRef<HTMLDivElement | null>(null);
@@ -431,8 +626,87 @@ export function TrainingArena({
     scenarioTag: string;
   } | null>(null);
 
+  const scheduleDeliveryTimer = useCallback((fn: () => void, ms: number) => {
+    const id = window.setTimeout(() => {
+      deliveryTimersRef.current = deliveryTimersRef.current.filter((t) => t !== id);
+      fn();
+    }, ms);
+    deliveryTimersRef.current.push(id);
+    return id;
+  }, []);
+
+  const cancelPendingDelivery = useCallback(() => {
+    deliverySessionRef.current += 1;
+    for (const id of deliveryTimersRef.current) {
+      window.clearTimeout(id);
+    }
+    deliveryTimersRef.current = [];
+    if (skipBusyPauseRef.current) {
+      const resolver = skipBusyPauseRef.current;
+      skipBusyPauseRef.current = null;
+      resolver();
+    }
+    setIsBurstTyping(false);
+    setTypingHintText(null);
+    setBusyPauseState(null);
+  }, []);
+
+  const handleQuoteReplyMessage = (msg: ChatMessage) => {
+    let rawSnippet = msg.text;
+    if (msg.messageType === 'sticker' && msg.sticker) {
+      rawSnippet = `[表情包：${msg.sticker.emoji} ${msg.sticker.label}]`;
+    } else if (msg.messageType === 'voice' && msg.voiceNote) {
+      rawSnippet = `[语音 ${msg.voiceNote.durationSec}"] ${msg.voiceNote.transcript}`;
+    }
+    const clean = rawSnippet.replace(/\s+/g, ' ').trim();
+    const textPreview = clean.length > 44 ? `${clean.slice(0, 44)}...` : clean;
+    setReplyTarget({
+      messageId: msg.id,
+      senderName: msg.role === 'user' ? userProfile.nickname || '我' : persona.name,
+      textPreview,
+    });
+    window.requestAnimationFrame(() => {
+      composerInputRef.current?.focus();
+    });
+  };
+
+  const handleJumpToMessage = (messageId: string) => {
+    const container = chatStreamRef.current;
+    if (!container) return;
+    const nodes = container.querySelectorAll<HTMLElement>('[data-chat-msg-id]');
+    let targetEl: HTMLElement | null = null;
+    for (let i = 0; i < nodes.length; i += 1) {
+      if (nodes[i].dataset.chatMsgId === messageId) {
+        targetEl = nodes[i];
+        break;
+      }
+    }
+    if (targetEl) {
+      targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      setHighlightedMessageId(messageId);
+      if (highlightMsgTimerRef.current !== null) {
+        window.clearTimeout(highlightMsgTimerRef.current);
+      }
+      highlightMsgTimerRef.current = window.setTimeout(() => {
+        setHighlightedMessageId(null);
+        highlightMsgTimerRef.current = null;
+      }, 1700);
+    }
+  };
+
+  const handleMarkVoicePlayed = (messageId: string) => {
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.id === messageId && m.voiceNote && !m.voiceNote.played
+          ? { ...m, voiceNote: { ...m.voiceNote, played: true } }
+          : m
+      )
+    );
+  };
+
   useEffect(() => {
     return () => {
+      cancelPendingDelivery();
       if (undoTimerRef.current !== null) {
         window.clearTimeout(undoTimerRef.current);
       }
@@ -442,11 +716,14 @@ export function TrainingArena({
       if (highlightTimerRef.current !== null) {
         window.clearTimeout(highlightTimerRef.current);
       }
+      if (highlightMsgTimerRef.current !== null) {
+        window.clearTimeout(highlightMsgTimerRef.current);
+      }
       if (icebreakerAbortRef.current) {
         icebreakerAbortRef.current.abort();
       }
     };
-  }, []);
+  }, [cancelPendingDelivery]);
 
   useEffect(() => {
     if (!showExportMenu) return;
@@ -524,25 +801,282 @@ export function TrainingArena({
     setLastDeletedPersona(null);
   };
 
-  const buildScriptMessages = (script: ScenarioScript, targetPersona: Persona): ChatMessage[] => {
+
+  const buildRandomizedScriptFallback = (
+    script: ScenarioScript,
+    targetPersona: Persona,
+    recentOpenings: string[]
+  ): { context: string; firstMessage: string; moodLabel: string; scenarioTag: string } => {
     const resolved = resolveScriptOpening(script, targetPersona, userProfile);
-    const nowStr = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
-    return [
-      {
-        id: `sys-script-${Date.now()}`,
-        role: 'system',
-        text: resolved.context,
-        timestamp: nowStr,
-      },
-      {
-        id: `open-script-${Date.now() + 1}`,
-        role: 'persona',
-        text: resolved.firstMessage,
-        moodLabel: resolved.moodLabel,
-        timestamp: nowStr,
-        sentAtMs: Date.now(),
-      },
-    ];
+    const favGame = targetPersona.favoriteGames[0] || userProfile.favoriteGames[0] || '最近在玩的游戏';
+    const favHobby = targetPersona.otherInterests[0] || '咖啡';
+
+    const variantCandidates: Array<{ context: string; firstMessage: string; moodLabel: string }> =
+      script.recommendedStageId === 'stranger_approach'
+        ? isFemaleUser
+          ? [
+              {
+                context: resolved.context,
+                firstMessage: resolved.firstMessage,
+                moodLabel: resolved.moodLabel,
+              },
+              {
+                context: `【${script.location}】${script.summary}（此时气氛偏向「${script.atmosphere}」）`,
+                firstMessage: `（保持一臂礼貌距离朝你笑了笑）打扰一下，刚看你包上有《${favGame}》的挂件，你也是专门冲着今天这个主题区来的吗？`,
+                moodLabel: '礼貌主动',
+              },
+              {
+                context: `【${script.location}】现场正处于短暂空档，旁边的${targetPersona.name}自然地朝你打了声招呼。`,
+                firstMessage: `（顺着展区方向轻轻比了一下，语气松弛礼貌）你好呀，我看这边排队挺久的，你前面逛完其它展位了吗？`,
+                moodLabel: '轻松友善',
+              },
+            ]
+          : [
+              {
+                context: resolved.context,
+                firstMessage: resolved.firstMessage,
+                moodLabel: resolved.moodLabel,
+              },
+              {
+                context: `【${script.location}】${script.summary}（此时气氛偏向「${script.atmosphere}」）`,
+                firstMessage: `（正安静翻看手里与《${favGame}》相关的周边和导览页，余光留意到身旁有人经过，只是礼貌往旁边稍微让出半步空间，并未主动开口）`,
+                moodLabel: '专注放松 · 未主动搭话',
+              },
+              {
+                context: `【${script.location}】现场人流略微放缓，${targetPersona.name}正停在展区一侧短暂歇脚。`,
+                firstMessage: `（单手拿着饮品靠在休息区旁看着不远处的活动人群，神情松弛但没有看手机赶时间，暂时还没有注意到你）`,
+                moodLabel: '放松歇脚 · 待你开启',
+              },
+            ]
+        : [
+            {
+              context: resolved.context,
+              firstMessage: resolved.firstMessage,
+              moodLabel: resolved.moodLabel,
+            },
+            {
+              context: `【${script.location}】${script.summary}（此时气氛偏向「${script.atmosphere}」）`,
+              firstMessage: `刚在「${script.location}」这边缓口气，突然刷到和《${favGame}》有关的梗差点笑出声，你这会儿方便聊两句吗？`,
+              moodLabel: '随性切入',
+            },
+            {
+              context: `【${script.location}】正好赶上一个轻松的空档，${targetPersona.name}顺手给你发来一条近况消息。`,
+              firstMessage: `刚刚差点犯了个小乌龙哈哈，正好想到之前聊过的${favHobby}，你今天节奏忙不忙？`,
+              moodLabel: '轻松调侃',
+            },
+            {
+              context: `【${script.location}】${targetPersona.name}在「${script.title}」场景里刚腾出手，带点试探地先开了口。`,
+              firstMessage: `感觉今天时间过得好快，你现在是在摸鱼还是刚忙完？要不顺手救个场陪我聊五块钱的`,
+              moodLabel: '自然试探',
+            },
+          ];
+
+    const freshPool = variantCandidates.filter((v) => !recentOpenings.includes(v.firstMessage));
+    const picked =
+      freshPool.length > 0
+        ? freshPool[Math.floor(Math.random() * freshPool.length)]
+        : variantCandidates[Math.floor(Math.random() * variantCandidates.length)];
+
+    return {
+      ...picked,
+      scenarioTag: `${script.title} · 随机开场`,
+    };
+  };
+
+  const resetSessionTransientState = (startAff: number) => {
+    cancelPendingDelivery();
+    setAffinity(startAff);
+    sessionInitialAffinityRef.current = startAff;
+    hasAutoDebriefedRef.current = false;
+    hasAwardedBoostBonusRef.current = false;
+    lastEvaluatedBadgeKeyRef.current = null;
+    setSessionAwardedDynamicBadges([]);
+    setSessionDynamicSnapshot(null);
+    setShowDebriefModal(false);
+    setDebriefModal(null);
+    setDebriefMessages([]);
+    setDebriefError(null);
+    setLastDelta(null);
+    setActiveTwist(null);
+    setUsedTwistTitles([]);
+    setLatestCoach(null);
+    setAssistResult(null);
+    setChatError(null);
+    setInputText('');
+    setReplyTarget(null);
+    setHighlightedMessageId(null);
+    setIsStickerPickerOpen(false);
+    setIsVoiceComposerMode(false);
+    setIsTraitInspectorOpen(false);
+    setFocusedTraitId(null);
+    setLastTraitFeedback(null);
+    setOfflineApproachPhase('observe');
+    setIsAwkwardRescueOpen(false);
+    setLatestOfflineBodyLanguage(null);
+    setSessionNotes([]);
+    setQuotedNoteDraft(null);
+  };
+
+  const generateRandomOpeningForTarget = async (params: {
+    targetScript: ScenarioScript | null;
+    targetPersona: Persona;
+    targetStageId: TrainingStageId;
+    targetStageName: string;
+    currentOpeningText?: string;
+    fallbackToLocalOnError?: boolean;
+  }) => {
+    const {
+      targetScript,
+      targetPersona,
+      targetStageId,
+      targetStageName,
+      currentOpeningText,
+      fallbackToLocalOnError = Boolean(targetScript),
+    } = params;
+
+    if (openingAbortRef.current) {
+      openingAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    openingAbortRef.current = controller;
+    const reqSeq = ++openingRequestSeqRef.current;
+
+    const historyKey = targetScript
+      ? `script::${targetPersona.id}::${targetScript.id}`
+      : `free::${targetPersona.id}::${targetStageId}`;
+    const prevList = recentScriptOpeningsRef.current[historyKey] ?? [];
+    const personaBoosted = Boolean(difficultyBoostMapRef.current[targetPersona.id]);
+    const startAff = getEffectiveInitialAffinity(targetStageId, personaBoosted);
+
+    resetSessionTransientState(startAff);
+    setIsGeneratingScenario(true);
+    setScenarioLoadingMode('opening');
+
+    if (targetScript) {
+      const nowStr = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+      setCurrentMood(targetScript.initialMood);
+      setScenarioTag(targetScript.title);
+      setMessages([
+        {
+          id: `sys-script-loading-${Date.now()}`,
+          role: 'system',
+          text: `【${targetScript.location} · ${targetScript.title}】${targetScript.summary}`,
+          timestamp: nowStr,
+        },
+      ]);
+    }
+
+    try {
+      const res = await fetch('/api/chat/random-scenario', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({
+          mode: 'new_opening',
+          userProfile: outboundProfile,
+          existingPersona: targetPersona,
+          stageId: targetStageId,
+          stageName: targetStageName,
+          activeScript: targetScript
+            ? {
+                title: targetScript.title,
+                location: targetScript.location,
+                atmosphere: targetScript.atmosphere,
+                summary: targetScript.summary,
+                coachingTip: targetScript.coachingTip,
+              }
+            : null,
+          previousOpening: currentOpeningText || prevList[prevList.length - 1],
+          previousOpenings: prevList.slice(-5),
+          intelItems,
+          customHobbyKnowledge,
+          apiEngine,
+        }),
+      });
+      const data = await parseApiJson<{
+        context: string;
+        firstMessage: string;
+        moodLabel?: string;
+        scenarioTag?: string;
+        usedModel?: string;
+        fallbackTriggered?: boolean;
+      }>(res, '生成随机开场失败，请稍后重试。');
+
+      if (reqSeq !== openingRequestSeqRef.current) return;
+
+      if (!res.ok) {
+        throw new Error(data.error || '生成随机开场失败，请稍后重试。');
+      }
+
+      onEngineResponse(data.usedModel, data.fallbackTriggered);
+
+      const nextHistory = Array.from(new Set([...prevList, data.firstMessage.trim()])).slice(-5);
+      recentScriptOpeningsRef.current[historyKey] = nextHistory;
+
+      const nowStr = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+      const isMaleOfflineOpening = targetStageId === 'stranger_approach' && !isFemaleUser;
+      setMessages([
+        {
+          id: `sys-rand-${Date.now()}`,
+          role: 'system',
+          text: data.context,
+          timestamp: nowStr,
+        },
+        {
+          id: `open-rand-${Date.now() + 1}`,
+          role: 'persona',
+          text: data.firstMessage,
+          isSceneObservation: isMaleOfflineOpening,
+          moodLabel: data.moodLabel || targetScript?.initialMood || '随性开场',
+          timestamp: nowStr,
+          sentAtMs: Date.now(),
+        },
+      ]);
+      setCurrentMood(data.moodLabel || targetScript?.initialMood || '随性开场');
+      setScenarioTag(
+        data.scenarioTag || (targetScript ? `${targetScript.title} · 随机开场` : '随机开场')
+      );
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        return;
+      }
+      if (reqSeq !== openingRequestSeqRef.current) return;
+
+      if (fallbackToLocalOnError && targetScript) {
+        const fb = buildRandomizedScriptFallback(targetScript, targetPersona, prevList);
+        recentScriptOpeningsRef.current[historyKey] = Array.from(
+          new Set([...prevList, fb.firstMessage])
+        ).slice(-5);
+        const nowStr = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+        const isMaleOfflineOpening = targetStageId === 'stranger_approach' && !isFemaleUser;
+        setMessages([
+          {
+            id: `sys-script-fb-${Date.now()}`,
+            role: 'system',
+            text: fb.context,
+            timestamp: nowStr,
+          },
+          {
+            id: `open-script-fb-${Date.now() + 1}`,
+            role: 'persona',
+            text: fb.firstMessage,
+            isSceneObservation: isMaleOfflineOpening,
+            moodLabel: fb.moodLabel,
+            timestamp: nowStr,
+            sentAtMs: Date.now(),
+          },
+        ]);
+        setCurrentMood(fb.moodLabel);
+        setScenarioTag(fb.scenarioTag);
+      } else {
+        setChatError(err instanceof Error ? err.message : '生成随机开场异常');
+      }
+    } finally {
+      if (reqSeq === openingRequestSeqRef.current) {
+        setIsGeneratingScenario(false);
+        setScenarioLoadingMode(null);
+      }
+    }
   };
 
   // Reset conversation when persona, stage, activeScriptId, or explicit resetSignal changes
@@ -581,31 +1115,24 @@ export function TrainingArena({
     const personaBoosted = Boolean(difficultyBoostMapRef.current[persona.id]);
     const scriptObj = stageScenarioScripts.find((s) => s.id === activeScriptId) ?? null;
     if (scriptObj && !pendingMeta) {
-      const startAff = getEffectiveInitialAffinity(scriptObj.recommendedStageId, personaBoosted);
-      setMessages(buildScriptMessages(scriptObj, persona));
-      setAffinity(startAff);
-      sessionInitialAffinityRef.current = startAff;
-      hasAutoDebriefedRef.current = false;
-      hasAwardedBoostBonusRef.current = false;
-      lastEvaluatedBadgeKeyRef.current = null;
-      setSessionAwardedDynamicBadges([]);
-      setSessionDynamicSnapshot(null);
-      setShowDebriefModal(false);
-      setDebriefModal(null);
-      setDebriefMessages([]);
-      setDebriefError(null);
-      setLastDelta(null);
-      setCurrentMood(scriptObj.initialMood);
-      setScenarioTag(scriptObj.title);
-      setActiveTwist(null);
-      setUsedTwistTitles([]);
-      setLatestCoach(null);
-      setAssistResult(null);
-      setChatError(null);
-      setInputText('');
-      setSessionNotes([]);
-      setQuotedNoteDraft(null);
+      const effectiveStage =
+        TRAINING_STAGES.find((s) => s.id === scriptObj.recommendedStageId) ?? stage;
+      void generateRandomOpeningForTarget({
+        targetScript: scriptObj,
+        targetPersona: persona,
+        targetStageId: effectiveStage.id,
+        targetStageName: effectiveStage.name,
+        fallbackToLocalOnError: true,
+      });
       return;
+    }
+
+    if (openingAbortRef.current) {
+      openingAbortRef.current.abort();
+      openingAbortRef.current = null;
+      openingRequestSeqRef.current += 1;
+      setIsGeneratingScenario(false);
+      setScenarioLoadingMode(null);
     }
 
     const initialMsgs = buildInitialMessages(persona, stage.id);
@@ -615,39 +1142,75 @@ export function TrainingArena({
 
     const startAff = getEffectiveInitialAffinity(stage.id, personaBoosted);
     setMessages(initialMsgs);
-    setAffinity(startAff);
-    sessionInitialAffinityRef.current = startAff;
-    hasAutoDebriefedRef.current = false;
-    hasAwardedBoostBonusRef.current = false;
-    lastEvaluatedBadgeKeyRef.current = null;
-    setSessionAwardedDynamicBadges([]);
-    setSessionDynamicSnapshot(null);
-    setShowDebriefModal(false);
-    setDebriefModal(null);
-    setDebriefMessages([]);
-    setDebriefError(null);
-    setLastDelta(null);
+    resetSessionTransientState(startAff);
     setCurrentMood(pendingMeta?.moodLabel || '自然开启对话');
     setScenarioTag(pendingMeta?.scenarioTag || null);
-    setActiveTwist(null);
-    setUsedTwistTitles([]);
-    setLatestCoach(null);
-    setAssistResult(null);
-    setChatError(null);
-    setInputText('');
-    setSessionNotes([]);
-    setQuotedNoteDraft(null);
   }, [persona.id, stage.id, activeScriptId, resetSignal]);
 
   useEffect(() => {
-    chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, isSending, isGeneratingScenario, isTriggeringTwist]);
+    const latestMessageId = messages[messages.length - 1]?.id ?? null;
+    const isNewMessageAdded =
+      messages.length > prevMessageCountRef.current ||
+      (latestMessageId !== null && latestMessageId !== prevLastMessageIdRef.current);
+
+    prevMessageCountRef.current = messages.length;
+    prevLastMessageIdRef.current = latestMessageId;
+
+    const shouldScroll =
+      isNewMessageAdded ||
+      isSending ||
+      isBurstTyping ||
+      Boolean(busyPauseState) ||
+      isGeneratingScenario ||
+      isTriggeringTwist ||
+      isFocusMode ||
+      mobileTab === 'chat';
+
+    if (!shouldScroll) return;
+
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const behavior: ScrollBehavior =
+      isNewMessageAdded && !prefersReducedMotion ? 'smooth' : 'auto';
+
+    let rafId2 = 0;
+    const rafId1 = window.requestAnimationFrame(() => {
+      rafId2 = window.requestAnimationFrame(() => {
+        const container = chatStreamRef.current;
+        if (container) {
+          if (typeof container.scrollTo === 'function') {
+            container.scrollTo({ top: container.scrollHeight, behavior });
+          } else {
+            container.scrollTop = container.scrollHeight;
+          }
+          return;
+        }
+        chatEndRef.current?.scrollIntoView({ behavior, block: 'end' });
+      });
+    });
+
+    return () => {
+      window.cancelAnimationFrame(rafId1);
+      if (rafId2) window.cancelAnimationFrame(rafId2);
+    };
+  }, [
+    messages,
+    isSending,
+    isBurstTyping,
+    busyPauseState,
+    isGeneratingScenario,
+    isTriggeringTwist,
+    isFocusMode,
+    mobileTab,
+  ]);
 
   const userTurnCount = messages.filter((m) => m.role === 'user').length;
   const sessionDimensionHistory = messages
     .map((m) => m.coachAnalysis?.dimensionScores)
     .filter((d): d is CoachDimensionScores => Boolean(d));
-  const isBusy = isSending || isGeneratingScenario || isTriggeringTwist;
+  const isBusy = isSending || isGeneratingScenario || isTriggeringTwist || isBurstTyping;
 
   // Keep starting affinity aligned when toggling Difficulty Boost before the first user message
   useEffect(() => {
@@ -838,12 +1401,20 @@ export function TrainingArena({
   };
 
   const handleStartGuidedDrill = () => {
-    if (messages.length === 0) {
-      setMessages(
-        activeScript
-          ? buildScriptMessages(activeScript, persona)
-          : buildInitialMessages(persona, stage.id)
-      );
+    if (messages.length === 0 && !isGeneratingScenario) {
+      if (activeScript) {
+        const effectiveStage =
+          TRAINING_STAGES.find((s) => s.id === activeScript.recommendedStageId) ?? stage;
+        void generateRandomOpeningForTarget({
+          targetScript: activeScript,
+          targetPersona: persona,
+          targetStageId: effectiveStage.id,
+          targetStageName: effectiveStage.name,
+          fallbackToLocalOnError: true,
+        });
+      } else {
+        setMessages(buildInitialMessages(persona, stage.id));
+      }
     }
     setDrillStarted(true);
     window.requestAnimationFrame(() => {
@@ -874,7 +1445,7 @@ export function TrainingArena({
   };
 
   const handleChangeStage = (nextStageId: TrainingStageId) => {
-    if (isBusy) return;
+    if (isSending || isTriggeringTwist) return;
     if (nextStageId === stage.id) return;
     if (activeScriptId !== null) {
       const nextStageScripts = getScenarioScriptsForStage(userProfile.gender, nextStageId);
@@ -886,12 +1457,30 @@ export function TrainingArena({
   };
 
   const handleSelectScript = (script: ScenarioScript | null) => {
-    if (isBusy) return;
+    if (isSending || isTriggeringTwist) return;
     if (!script) {
+      if (openingAbortRef.current) {
+        openingAbortRef.current.abort();
+        openingAbortRef.current = null;
+      }
       setActiveScriptId(null);
       return;
     }
     setDrillStarted(true);
+    if (script.id === activeScriptId && stage.id === script.recommendedStageId) {
+      const currentFirstPersonaMsg = messages.find((m) => m.role === 'persona')?.text;
+      const effectiveStage =
+        TRAINING_STAGES.find((s) => s.id === script.recommendedStageId) ?? stage;
+      void generateRandomOpeningForTarget({
+        targetScript: script,
+        targetPersona: persona,
+        targetStageId: effectiveStage.id,
+        targetStageName: effectiveStage.name,
+        currentOpeningText: currentFirstPersonaMsg,
+        fallbackToLocalOnError: true,
+      });
+      return;
+    }
     setActiveScriptId(script.id);
     if (stage.id !== script.recommendedStageId) {
       onSelectStage(script.recommendedStageId);
@@ -900,41 +1489,25 @@ export function TrainingArena({
 
   const handleResetDrill = () => {
     if (activeScript) {
-      const startAff = getEffectiveInitialAffinity(
-        activeScript.recommendedStageId,
-        isDifficultyBoosted
-      );
-      setMessages(buildScriptMessages(activeScript, persona));
-      setAffinity(startAff);
-      sessionInitialAffinityRef.current = startAff;
-      setCurrentMood(activeScript.initialMood);
-      setScenarioTag(activeScript.title);
-    } else {
-      const startAff = getEffectiveInitialAffinity(stage.id, isDifficultyBoosted);
-      setMessages(buildInitialMessages(persona, stage.id));
-      setAffinity(startAff);
-      sessionInitialAffinityRef.current = startAff;
-      setCurrentMood('自然开启对话');
-      setScenarioTag(null);
+      const currentFirstPersonaMsg = messages.find((m) => m.role === 'persona')?.text;
+      const effectiveStage =
+        TRAINING_STAGES.find((s) => s.id === activeScript.recommendedStageId) ?? stage;
+      setDrillStarted(true);
+      void generateRandomOpeningForTarget({
+        targetScript: activeScript,
+        targetPersona: persona,
+        targetStageId: effectiveStage.id,
+        targetStageName: effectiveStage.name,
+        currentOpeningText: currentFirstPersonaMsg,
+        fallbackToLocalOnError: true,
+      });
+      return;
     }
-    hasAutoDebriefedRef.current = false;
-    hasAwardedBoostBonusRef.current = false;
-    lastEvaluatedBadgeKeyRef.current = null;
-    setSessionAwardedDynamicBadges([]);
-    setSessionDynamicSnapshot(null);
-    setShowDebriefModal(false);
-    setDebriefModal(null);
-    setDebriefMessages([]);
-    setDebriefError(null);
-    setLastDelta(null);
-    setActiveTwist(null);
-    setUsedTwistTitles([]);
-    setLatestCoach(null);
-    setAssistResult(null);
-    setChatError(null);
-    setInputText('');
-    setSessionNotes([]);
-    setQuotedNoteDraft(null);
+    const startAff = getEffectiveInitialAffinity(stage.id, isDifficultyBoosted);
+    setMessages(buildInitialMessages(persona, stage.id));
+    resetSessionTransientState(startAff);
+    setCurrentMood('自然开启对话');
+    setScenarioTag(null);
     setDrillStarted(false);
   };
 
@@ -996,101 +1569,20 @@ export function TrainingArena({
   };
 
   const handleRandomOpening = async () => {
-    if (isBusy) return;
+    if (isSending || isTriggeringTwist) return;
     setDrillStarted(true);
-    setIsGeneratingScenario(true);
-    setScenarioLoadingMode('opening');
-    setChatError(null);
-    setAssistResult(null);
-    try {
-      const currentFirstPersonaMsg = messages.find((m) => m.role === 'persona')?.text;
-      const res = await fetch('/api/chat/random-scenario', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          mode: 'new_opening',
-          userProfile: outboundProfile,
-          existingPersona: persona,
-          stageId: stage.id,
-          stageName: stage.name,
-          activeScript: activeScript
-            ? {
-                title: activeScript.title,
-                location: activeScript.location,
-                atmosphere: activeScript.atmosphere,
-                summary: activeScript.summary,
-                coachingTip: activeScript.coachingTip,
-              }
-            : null,
-          previousOpening: currentFirstPersonaMsg,
-          intelItems,
-          customHobbyKnowledge,
-          apiEngine,
-        }),
-      });
-      const data = await parseApiJson<{
-        context: string;
-        firstMessage: string;
-        moodLabel?: string;
-        scenarioTag?: string;
-        usedModel?: string;
-        fallbackTriggered?: boolean;
-      }>(res, '生成随机开场失败，请稍后重试。');
-      if (!res.ok) {
-        throw new Error(data.error || '生成随机开场失败，请稍后重试。');
-      }
-      onEngineResponse(data.usedModel, data.fallbackTriggered);
-
-      // Keep activeScriptId intact so script-mode random openings are NOT clobbered by the reset useEffect
-      const startAff = getEffectiveInitialAffinity(
-        activeScript ? activeScript.recommendedStageId : stage.id,
-        isDifficultyBoosted
-      );
-      const nowStr = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
-      setMessages([
-        {
-          id: `sys-rand-${Date.now()}`,
-          role: 'system',
-          text: data.context,
-          timestamp: nowStr,
-        },
-        {
-          id: `open-rand-${Date.now() + 1}`,
-          role: 'persona',
-          text: data.firstMessage,
-          moodLabel: data.moodLabel || '随性开场',
-          timestamp: nowStr,
-          sentAtMs: Date.now(),
-        },
-      ]);
-      setAffinity(startAff);
-      sessionInitialAffinityRef.current = startAff;
-      hasAutoDebriefedRef.current = false;
-      hasAwardedBoostBonusRef.current = false;
-      lastEvaluatedBadgeKeyRef.current = null;
-      setSessionAwardedDynamicBadges([]);
-      setSessionDynamicSnapshot(null);
-      setShowDebriefModal(false);
-      setDebriefModal(null);
-      setDebriefMessages([]);
-      setDebriefError(null);
-      setLastDelta(null);
-      setCurrentMood(data.moodLabel || '随性开场');
-      setScenarioTag(
-        data.scenarioTag || (activeScript ? `${activeScript.title} · 新开场` : '随机开场')
-      );
-      setActiveTwist(null);
-      setUsedTwistTitles([]);
-      setLatestCoach(null);
-      setSessionNotes([]);
-      setQuotedNoteDraft(null);
-      setInputText('');
-    } catch (err) {
-      setChatError(err instanceof Error ? err.message : '生成随机开场异常');
-    } finally {
-      setIsGeneratingScenario(false);
-      setScenarioLoadingMode(null);
-    }
+    const currentFirstPersonaMsg = messages.find((m) => m.role === 'persona')?.text;
+    const effectiveStage = activeScript
+      ? TRAINING_STAGES.find((s) => s.id === activeScript.recommendedStageId) ?? stage
+      : stage;
+    await generateRandomOpeningForTarget({
+      targetScript: activeScript,
+      targetPersona: persona,
+      targetStageId: effectiveStage.id,
+      targetStageName: effectiveStage.name,
+      currentOpeningText: currentFirstPersonaMsg,
+      fallbackToLocalOnError: false,
+    });
   };
 
   const handleTriggerRandomEvent = async (overrideHistory?: ChatMessage[]) => {
@@ -1159,25 +1651,117 @@ export function TrainingArena({
     }
   };
 
-  const handleSendMessage = async (overrideText?: string) => {
-    const trimmed = (typeof overrideText === 'string' ? overrideText : inputText).trim();
-    if (!trimmed || isBusy) return;
+  const handleSendMessage = async (
+    overrideTextOrOptions?:
+      | string
+      | {
+          overrideText?: string;
+          sticker?: ChatStickerItem;
+          forceVoice?: boolean;
+          offlinePhase?: OfflineApproachPhaseId;
+        }
+  ) => {
+    if (isBusy) return;
+
+    const options =
+      typeof overrideTextOrOptions === 'string'
+        ? { overrideText: overrideTextOrOptions }
+        : overrideTextOrOptions ?? {};
+
+    const chosenSticker = options.sticker ?? null;
+    const isVoiceSend = !chosenSticker && Boolean(options.forceVoice || isVoiceComposerMode);
+    const rawText =
+      typeof options.overrideText === 'string' ? options.overrideText : inputText;
+    const trimmed = chosenSticker
+      ? `[发送了表情包：${chosenSticker.emoji} ${chosenSticker.label}（${chosenSticker.tone}）]`
+      : rawText.trim();
+    if (!trimmed) return;
+
+    const effectiveOfflinePhase: OfflineApproachPhaseId | undefined = isOfflineApproachStage
+      ? options.offlinePhase ?? (offlineApproachPhase === 'observe' ? 'initiate' : offlineApproachPhase)
+      : undefined;
+    if (isOfflineApproachStage && effectiveOfflinePhase && effectiveOfflinePhase !== offlineApproachPhase) {
+      setOfflineApproachPhase(effectiveOfflinePhase);
+    }
+
+    const wasDoubleText = Boolean(busyPauseState);
+    if (wasDoubleText) {
+      cancelPendingDelivery();
+    }
+    const sessionId = ++deliverySessionRef.current;
+
+    const userMessageType: 'text' | 'sticker' | 'voice' = chosenSticker
+      ? 'sticker'
+      : isVoiceSend
+        ? 'voice'
+        : 'text';
+    const activeReplyTarget = replyTarget;
+    const nowMs = Date.now();
+    const nowLabel = new Date(nowMs).toLocaleTimeString('zh-CN', {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
 
     const userMsg: ChatMessage = {
-      id: `user-${Date.now()}`,
+      id: `user-${nowMs}`,
       role: 'user',
       text: trimmed,
-      timestamp: new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }),
-      sentAtMs: Date.now(),
+      messageType: userMessageType,
+      sticker: chosenSticker
+        ? {
+            id: chosenSticker.id,
+            emoji: chosenSticker.emoji,
+            label: chosenSticker.label,
+            tone: chosenSticker.tone,
+          }
+        : undefined,
+      voiceNote: isVoiceSend
+        ? {
+            durationSec: estimateVoiceDurationSec(trimmed),
+            transcript: trimmed,
+            waveform: buildVoiceWaveform(trimmed),
+            played: true,
+          }
+        : undefined,
+      replyTo: activeReplyTarget ?? undefined,
+      deliveryStatus: realisticPacingEnabled ? 'sent' : 'read',
+      timestamp: nowLabel,
+      sentAtMs: nowMs,
     };
 
-    const nextHistory = [...messages, userMsg];
+    const baseHistory = messagesRef.current;
+    const nextHistory = [...baseHistory, userMsg];
     setDrillStarted(true);
     setMessages(nextHistory);
-    setInputText('');
+    if (!chosenSticker) {
+      setInputText('');
+    }
+    setReplyTarget(null);
+    setIsStickerPickerOpen(false);
+    setIsVoiceComposerMode(false);
     setAssistResult(null);
     setChatError(null);
     setIsSending(true);
+
+    if (realisticPacingEnabled) {
+      scheduleDeliveryTimer(() => {
+        if (deliverySessionRef.current !== sessionId) return;
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === userMsg.id && m.deliveryStatus === 'sent'
+              ? { ...m, deliveryStatus: 'read' }
+              : m
+          )
+        );
+      }, 420);
+    }
+
+    const waitDeliveryMs = (ms: number) =>
+      new Promise<boolean>((resolve) => {
+        scheduleDeliveryTimer(() => {
+          resolve(deliverySessionRef.current === sessionId);
+        }, ms);
+      });
 
     try {
       const res = await fetch('/api/chat/turn', {
@@ -1190,8 +1774,12 @@ export function TrainingArena({
           stageName: stage.name,
           stageObjective: stage.objective,
           currentAffinity: affinity,
-          history: messages,
+          history: baseHistory,
           userMessage: trimmed,
+          replyTo: activeReplyTarget,
+          userMessageType,
+          wasDoubleTextDuringBusy: wasDoubleText,
+          offlineApproachPhase: effectiveOfflinePhase,
           intelItems,
           activeSkillPaths: pinnedSkillPaths,
           apiEngine,
@@ -1211,10 +1799,18 @@ export function TrainingArena({
       });
       const data = await parseApiJson<{
         personaReply: string;
+        personaReplyBubbles?: string[];
+        recalledDraft?: string | null;
+        sendAsVoice?: boolean;
+        personaStickerId?: string | null;
+        replyDelayStyle?: PersonaReplyDelayStyle;
+        busyReason?: string | null;
         innerThought: string;
         moodLabel: string;
         affinityDelta: number;
         newAffinity: number;
+        traitFeedback?: TraitTriggerFeedback;
+        offlineBodyLanguage?: OfflineBodyLanguageFeedback;
         coachAnalysis: CoachAnalysis;
         usedModel?: string;
         fallbackTriggered?: boolean;
@@ -1223,25 +1819,223 @@ export function TrainingArena({
         throw new Error(data.error || '发送对话失败，请稍后重试。');
       }
 
+      if (deliverySessionRef.current !== sessionId) return;
       onEngineResponse(data.usedModel, data.fallbackTriggered);
 
-      const personaMsg: ChatMessage = {
-        id: `persona-${Date.now()}`,
-        role: 'persona',
-        text: data.personaReply,
-        innerThought: data.innerThought,
-        moodLabel: data.moodLabel,
-        affinityDelta: data.affinityDelta,
-        coachAnalysis: data.coachAnalysis,
-        timestamp: new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }),
-        sentAtMs: Date.now(),
-      };
+      const nextUserTurns = baseHistory.filter((m) => m.role === 'user').length + 1;
+      const shouldBusyPause =
+        !isOfflineApproachStage &&
+        realisticPacingEnabled &&
+        !wasDoubleText &&
+        (data.replyDelayStyle === 'busy_pause' ||
+          (isDifficultyBoosted && nextUserTurns % 3 === 2) ||
+          (data.coachAnalysis.reciprocitySignal === '礼貌降温' && nextUserTurns >= 2));
 
-      const updatedMessages = [...nextHistory, personaMsg];
-      setMessages(updatedMessages);
+      if (shouldBusyPause) {
+        const pauseTotalSec = data.replyDelayStyle === 'busy_pause' ? 5 : 4;
+        const pauseReason =
+          (data.busyReason && data.busyReason.trim()) || '手头临时有点事，忙完回你';
+
+        setMessages((prev) =>
+          prev.map((m) => (m.id === userMsg.id ? { ...m, deliveryStatus: 'busy_later' } : m))
+        );
+        setIsSending(false);
+        setBusyPauseState({
+          reason: pauseReason,
+          remainingSec: pauseTotalSec,
+          pendingUserMsgId: userMsg.id,
+        });
+
+        await new Promise<void>((resolve) => {
+          let remaining = pauseTotalSec;
+          let resolved = false;
+          const finish = () => {
+            if (resolved) return;
+            resolved = true;
+            if (skipBusyPauseRef.current === finish) {
+              skipBusyPauseRef.current = null;
+            }
+            resolve();
+          };
+          skipBusyPauseRef.current = finish;
+
+          const tick = () => {
+            if (resolved || deliverySessionRef.current !== sessionId) {
+              finish();
+              return;
+            }
+            remaining -= 1;
+            if (remaining <= 0) {
+              finish();
+              return;
+            }
+            setBusyPauseState((prev) =>
+              prev && prev.pendingUserMsgId === userMsg.id
+                ? { ...prev, remainingSec: remaining }
+                : prev
+            );
+            scheduleDeliveryTimer(tick, 1000);
+          };
+
+          scheduleDeliveryTimer(tick, 1000);
+        });
+
+        if (deliverySessionRef.current !== sessionId) return;
+        setBusyPauseState(null);
+      } else {
+        setIsSending(false);
+      }
+
+      // Mark user message as read once persona starts responding
+      setMessages((prev) =>
+        prev.map((m) => (m.id === userMsg.id ? { ...m, deliveryStatus: 'read' } : m))
+      );
+
+      setIsBurstTyping(true);
+      const deliveredExtras: ChatMessage[] = [];
+
+      // Feature 1B: Occasional realistic recall-and-resend beat (WeChat stages only)
+      const cleanRecalledDraft =
+        !isOfflineApproachStage &&
+        realisticPacingEnabled &&
+        typeof data.recalledDraft === 'string'
+          ? data.recalledDraft.trim()
+          : '';
+      if (cleanRecalledDraft.length >= 2) {
+        const draftId = `persona-draft-${Date.now()}`;
+        const draftMsg: ChatMessage = {
+          id: draftId,
+          role: 'persona',
+          text: cleanRecalledDraft,
+          messageType: 'text',
+          timestamp: new Date().toLocaleTimeString('zh-CN', {
+            hour: '2-digit',
+            minute: '2-digit',
+          }),
+          sentAtMs: Date.now(),
+        };
+        setMessages((prev) => [...prev, draftMsg]);
+        const stillActiveAfterDraft = await waitDeliveryMs(1150);
+        if (!stillActiveAfterDraft) return;
+
+        const recallNotice: ChatMessage = {
+          id: `sys-recall-${Date.now()}`,
+          role: 'system',
+          text: `${persona.name} 撤回了一条消息`,
+          isRecalledNotice: true,
+          timestamp: new Date().toLocaleTimeString('zh-CN', {
+            hour: '2-digit',
+            minute: '2-digit',
+          }),
+          sentAtMs: Date.now(),
+        };
+        setMessages((prev) => prev.map((m) => (m.id === draftId ? recallNotice : m)));
+        deliveredExtras.push(recallNotice);
+        setTypingHintText(`${persona.name} 正在重新输入...`);
+        const stillActiveAfterRecall = await waitDeliveryMs(680);
+        if (!stillActiveAfterRecall) return;
+        setTypingHintText(null);
+      }
+
+      // Feature 1A & 3: Natural short multi-bubble burst + optional simulated voice note
+      const rawBubbles = isOfflineApproachStage
+        ? [data.personaReply]
+        : splitReplyIntoNaturalBubbles(data.personaReply, data.personaReplyBubbles);
+      const bubbles = rawBubbles.length > 0 ? rawBubbles : [data.personaReply];
+      const useVoiceForPrimary = !isOfflineApproachStage && Boolean(data.sendAsVoice);
+      const personaSticker = isOfflineApproachStage
+        ? null
+        : findChatStickerById(data.personaStickerId);
+
+      for (let i = 0; i < bubbles.length; i += 1) {
+        if (i > 0) {
+          setTypingHintText(`${persona.name} 正在输入下一句...`);
+          const delayMs = realisticPacingEnabled
+            ? Math.min(1080, Math.max(620, bubbles[i].length * 30))
+            : 160;
+          const ok = await waitDeliveryMs(delayMs);
+          if (!ok) return;
+          setTypingHintText(null);
+        }
+
+        const isLastTextBubble = i === bubbles.length - 1;
+        const isVoiceBubble = i === 0 && useVoiceForPrimary;
+        const bubbleText = bubbles[i];
+        const bubbleMsg: ChatMessage = {
+          id: `persona-${Date.now()}-${i}`,
+          role: 'persona',
+          text: bubbleText,
+          messageType: isVoiceBubble ? 'voice' : 'text',
+          voiceNote: isVoiceBubble
+            ? {
+                durationSec: estimateVoiceDurationSec(bubbleText),
+                transcript: bubbleText,
+                waveform: buildVoiceWaveform(bubbleText),
+                played: false,
+              }
+            : undefined,
+          isBurstContinuation: i > 0,
+          innerThought: isLastTextBubble ? data.innerThought : undefined,
+          moodLabel: isLastTextBubble ? data.moodLabel : undefined,
+          affinityDelta: isLastTextBubble ? data.affinityDelta : undefined,
+          traitFeedback: isLastTextBubble ? data.traitFeedback : undefined,
+          offlineBodyLanguage:
+            isLastTextBubble && isOfflineApproachStage ? data.offlineBodyLanguage : undefined,
+          coachAnalysis: isLastTextBubble ? data.coachAnalysis : undefined,
+          timestamp: new Date().toLocaleTimeString('zh-CN', {
+            hour: '2-digit',
+            minute: '2-digit',
+          }),
+          sentAtMs: Date.now(),
+        };
+        setMessages((prev) => [...prev, bubbleMsg]);
+        deliveredExtras.push(bubbleMsg);
+      }
+
+      // Feature 3: Optional persona sticker follow-up
+      if (personaSticker) {
+        const stickerWaitOk = await waitDeliveryMs(realisticPacingEnabled ? 460 : 120);
+        if (!stickerWaitOk) return;
+        const stickerMsg: ChatMessage = {
+          id: `persona-sticker-${Date.now()}`,
+          role: 'persona',
+          text: `[表情包：${personaSticker.emoji} ${personaSticker.label}]`,
+          messageType: 'sticker',
+          sticker: {
+            id: personaSticker.id,
+            emoji: personaSticker.emoji,
+            label: personaSticker.label,
+            tone: personaSticker.tone,
+          },
+          isBurstContinuation: true,
+          timestamp: new Date().toLocaleTimeString('zh-CN', {
+            hour: '2-digit',
+            minute: '2-digit',
+          }),
+          sentAtMs: Date.now(),
+        };
+        setMessages((prev) => [...prev, stickerMsg]);
+        deliveredExtras.push(stickerMsg);
+      }
+
+      if (deliverySessionRef.current !== sessionId) return;
+      setIsBurstTyping(false);
+      setTypingHintText(null);
+
+      const updatedMessages = [
+        ...nextHistory.map((m) =>
+          m.id === userMsg.id ? { ...m, deliveryStatus: 'read' as const } : m
+        ),
+        ...deliveredExtras,
+      ];
+
       setAffinity(data.newAffinity);
       setLastDelta(data.affinityDelta);
       setCurrentMood(data.moodLabel);
+      setLastTraitFeedback(data.traitFeedback ?? null);
+      setLatestOfflineBodyLanguage(
+        isOfflineApproachStage ? (data.offlineBodyLanguage ?? null) : null
+      );
       setLatestCoach(data.coachAnalysis);
       setActiveOptionStyle('稳健');
       setHasUnreadCoach(true);
@@ -1265,9 +2059,6 @@ export function TrainingArena({
         isBlindboxPersona: persona.id.startsWith('blindbox-'),
         difficultyBoost: isDifficultyBoosted,
       });
-
-      const nextUserTurns = userTurnCount + 1;
-      setIsSending(false);
 
       // Auto-open Deep Debrief Summary modal when completing a full round or hitting a major affinity turning point
       if (!hasAutoDebriefedRef.current) {
@@ -1306,9 +2097,13 @@ export function TrainingArena({
       }
       return;
     } catch (err) {
-      setChatError(err instanceof Error ? err.message : '网络请求异常');
-    } finally {
-      setIsSending(false);
+      if (deliverySessionRef.current === sessionId) {
+        setChatError(err instanceof Error ? err.message : '网络请求异常');
+        setIsSending(false);
+        setIsBurstTyping(false);
+        setTypingHintText(null);
+        setBusyPauseState(null);
+      }
     }
   };
 
@@ -1333,6 +2128,7 @@ export function TrainingArena({
           toneStyle,
           difficultyBoost: isDifficultyBoosted,
           customHobbyKnowledge,
+          offlineApproachPhase: isOfflineApproachStage ? offlineApproachPhase : undefined,
         }),
       });
       const data = await parseApiJson<{
@@ -1516,8 +2312,16 @@ export function TrainingArena({
         : ['连环查户口', '过度卑微讨好', '缺乏倾听'],
       relationshipExpectation: '希望从同好朋友自然发展成长期稳定的恋爱伴侣。',
       difficulty: '中等真实',
+      personalityTraits:
+        customTraits.length > 0 ? customTraits : [isFemaleUser ? 'esports_straight' : 'tsundere'],
       isCustom: true,
       defaultOpenings: {
+        stranger_approach: {
+          context: `【线下漫展/游戏展 · 陌生初遇】周末线下活动的《${firstGame}》周边摊位旁，你们素不相识、没有任何联系方式。${targetPronoun}正站在展台边看刚买到的周边挂件和场刊。`,
+          firstMessage: isFemaleUser
+            ? `（手里拿着《${firstGame}》展台的无料袋，保持一臂礼貌距离朝你自然笑了一下开口）打扰一下，我看你刚从那边试玩区出来，里面现在排得久吗？`
+            : `（手里拿着《${firstGame}》的展台无料袋，安静地抬头看了一眼前面弯弯曲曲的试玩长队，神情放松但尚未注意到身旁的你，没有主动开口）`,
+        },
         icebreaker: {
           context: `你们因为都玩《${firstGame}》在同好群里聊得不错，刚加上微信。`,
           firstMessage: `你好呀！刚在群里看到你也在玩《${firstGame}》，平时一般晚上什么时候上线呀？`,
@@ -1593,45 +2397,62 @@ export function TrainingArena({
     latestCoach?.betterReplyOptions[0];
 
   return (
-    <div className="w-full max-w-[1440px] mx-auto px-0 md:px-4 lg:px-8 py-0 md:py-4 lg:py-5 flex-1 min-h-0 md:flex-none flex flex-col md:block md:space-y-4 overflow-hidden md:overflow-visible">
+    <div className="arena-root-container w-full max-w-[1440px] mx-auto px-0 md:px-4 lg:px-8 py-0 md:py-4 lg:py-5 flex-1 min-h-0 md:flex-none flex flex-col md:block md:space-y-4 overflow-hidden md:overflow-visible">
       {/* Mobile Compact Header + Underline 3-Tab Switcher (< md) */}
-      <div className="md:hidden bg-white border-b border-[#E4E7EC] shrink-0">
+      <div data-arena-mobile-header className="md:hidden bg-white border-b border-[#E4E7EC] shrink-0">
         <div className="px-3 py-1 flex items-center justify-between gap-2">
-          <button
-            type="button"
-            onClick={() => setShowMobileSetupSheet(true)}
-            className="min-h-[40px] flex items-center gap-2 min-w-0 flex-1 text-left active:opacity-80 cursor-pointer"
-          >
-            <AvatarImage
-              src={persona.avatarUrl}
-              alt={persona.name}
-              fallbackText={persona.name}
-              className="w-8 h-8 rounded-full border border-[#E4E7EC] shrink-0"
-            />
+          <div className="min-h-[40px] flex items-start gap-2 min-w-0 flex-1">
+            <button
+              type="button"
+              onClick={() => setShowMobileSetupSheet(true)}
+              aria-label={`查看或切换演练对象 ${persona.name}`}
+              className="mt-0.5 rounded-full shrink-0 active:opacity-80 cursor-pointer"
+            >
+              <AvatarImage
+                src={persona.avatarUrl}
+                alt={persona.name}
+                fallbackText={persona.name}
+                className="w-8 h-8 rounded-full border border-[#E4E7EC]"
+              />
+            </button>
             <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-1.5">
-                <span className="text-xs font-semibold text-[#111827] truncate">
-                  {persona.name}
-                </span>
-                {showAffinity && (
-                  <span className="text-[11px] font-mono-num font-semibold text-[#2554C7] shrink-0">
-                    好感 {affinity}
-                    {lastDelta !== null && lastDelta !== 0 && (
-                      <span className={lastDelta > 0 ? 'text-[#15803D]' : 'text-[#DC2626]'}>
-                        ({lastDelta > 0 ? `+${lastDelta}` : lastDelta})
-                      </span>
-                    )}
+              <button
+                type="button"
+                onClick={() => setShowMobileSetupSheet(true)}
+                className="w-full text-left active:opacity-80 cursor-pointer"
+              >
+                <div className="flex items-center gap-1.5">
+                  <span className="text-xs font-semibold text-[#111827] truncate">
+                    {persona.name}
                   </span>
-                )}
-              </div>
-              <div className="text-[11px] text-[#64748B] truncate">
-                0{stage.order}.{stage.shortName}
-                {isDifficultyBoosted ? ' · 难度增强' : ''}
-                {activeScript ? ` · ${activeScript.shortTitle}` : ''}
-                {toneStyle !== 'default' ? ` · ${activeToneOption.label}` : ''}
+                  {showAffinity && (
+                    <span className="text-[11px] font-mono-num font-semibold text-[#2554C7] shrink-0">
+                      好感 {affinity}
+                      {lastDelta !== null && lastDelta !== 0 && (
+                        <span className={lastDelta > 0 ? 'text-[#15803D]' : 'text-[#DC2626]'}>
+                          ({lastDelta > 0 ? `+${lastDelta}` : lastDelta})
+                        </span>
+                      )}
+                    </span>
+                  )}
+                </div>
+                <div className="text-[11px] text-[#64748B] truncate">
+                  0{stage.order}.{stage.shortName}
+                  {isDifficultyBoosted ? ' · 难度增强' : ''}
+                  {activeScript ? ` · ${activeScript.shortTitle}` : ''}
+                  {toneStyle !== 'default' ? ` · ${activeToneOption.label}` : ''}
+                </div>
+              </button>
+              <div className="mt-1">
+                <PersonalityTraitIconStrip
+                  traits={activePersonaTraits}
+                  activeFeedback={lastTraitFeedback}
+                  variant="compact"
+                  onSelectTrait={handleOpenTraitInspector}
+                />
               </div>
             </div>
-          </button>
+          </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
             <button
@@ -1649,6 +2470,18 @@ export function TrainingArena({
             >
               <Heart className={`w-3.5 h-3.5 ${showAffinity ? 'fill-[#2554C7] text-[#2554C7]' : ''}`} />
               <span>{showAffinity ? '显好感' : '藏好感'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleToggleFocusMode}
+              aria-pressed={isFocusMode}
+              aria-label="进入专注模式"
+              title="专注模式：隐藏导航栏与侧边栏，全屏沉浸对话"
+              className="inline-flex items-center justify-center gap-1 px-2 h-8 rounded-lg border border-[#E4E7EC] bg-[#F8FAFC] text-[11px] font-medium text-[#344054] active:bg-[#EEF3FC] active:border-[#2554C7] active:text-[#1D429E] whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Maximize2 className="w-3.5 h-3.5" />
+              <span>专注</span>
             </button>
 
             <button
@@ -1722,7 +2555,7 @@ export function TrainingArena({
       </div>
 
       {/* Desktop & Tablet Workspace Control Strip: Persona + 5 Progressive Stages + Scripts */}
-      <section className="hidden md:block bg-white border border-[#E4E7EC] rounded-xl p-3.5 lg:p-4 space-y-3">
+      <section data-arena-control-strip className="hidden md:block bg-white border border-[#E4E7EC] rounded-xl p-3.5 lg:p-4 space-y-3">
         {/* Row 1: Gender Edition Switcher + Persona Switcher */}
         <div
           ref={personaRowRef}
@@ -1939,7 +2772,7 @@ export function TrainingArena({
           </div>
         )}
 
-        {/* Row 2: 5 Progressive Relationship Stages + Random Opening Trigger */}
+        {/* Row 2: Special Stage 00 + 5 Progressive Relationship Stages + Random Opening Trigger */}
         <div
           ref={stageRowRef}
           className={`pt-3 border-t border-[#F1F5F9] flex flex-col lg:flex-row lg:items-center justify-between gap-3 rounded-lg transition-all ${
@@ -1951,18 +2784,31 @@ export function TrainingArena({
           <div className="flex items-center gap-1 p-1 bg-[#F1F5F9] rounded-lg overflow-x-auto shrink-0">
             {TRAINING_STAGES.map((st) => {
               const isSelected = st.id === stage.id;
+              const isZero = st.order === 0;
               return (
                 <button
                   key={st.id}
                   type="button"
                   onClick={() => handleChangeStage(st.id)}
-                  className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     isSelected
-                      ? 'bg-white text-[#111827] shadow-xs'
-                      : 'text-[#526071] hover:text-[#111827]'
+                      ? isZero
+                        ? 'bg-white text-[#B45309] shadow-xs ring-1 ring-[#F59E0B]/30'
+                        : 'bg-white text-[#111827] shadow-xs'
+                      : isZero
+                        ? 'text-[#B45309] hover:bg-white/70'
+                        : 'text-[#526071] hover:text-[#111827]'
                   }`}
                 >
-                  0{st.order}. {st.shortName}
+                  {isZero && (
+                    <span
+                      className="w-1.5 h-1.5 rounded-full bg-[#F59E0B] shrink-0"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span>
+                    0{st.order}. {st.shortName}
+                  </span>
                 </button>
               );
             })}
@@ -2068,8 +2914,41 @@ export function TrainingArena({
             mobileTab === 'chat' ? 'flex' : 'hidden'
           } md:flex flex-1 min-h-0 bg-white md:border md:border-[#E4E7EC] md:rounded-xl flex-col overflow-hidden`}
         >
+          {/* Minimal Immersive Focus Mode Top Bar (Shown via CSS only when Focus Mode is active) */}
+          <div className="arena-focus-topbar items-center justify-between gap-2 px-3.5 pb-2 border-b border-[#E4E7EC]/80 bg-white/95 backdrop-blur-sm shrink-0">
+            <div className="flex items-center gap-2 min-w-0 overflow-hidden">
+              <AvatarImage
+                src={persona.avatarUrl}
+                alt={persona.name}
+                fallbackText={persona.name}
+                className="w-7 h-7 rounded-full border border-[#E4E7EC] shrink-0"
+              />
+              <span className="text-sm font-semibold text-[#111827] truncate">{persona.name}</span>
+              <div className="hidden sm:flex items-center shrink-0">
+                <PersonalityTraitIconStrip
+                  traits={activePersonaTraits}
+                  activeFeedback={lastTraitFeedback}
+                  variant="compact"
+                  onSelectTrait={handleOpenTraitInspector}
+                />
+              </div>
+              {activeScript && (
+                <span className="text-xs text-[#64748B] truncate">· {activeScript.shortTitle}</span>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={handleToggleFocusMode}
+              className="inline-flex items-center gap-1.5 px-2.5 h-8 rounded-lg border border-[#D0DCF4] bg-[#F5F8FF] hover:bg-[#E7EFFD] text-xs font-medium text-[#1D429E] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              title="退出专注模式（Esc）"
+            >
+              <Minimize2 className="w-3.5 h-3.5" />
+              <span>退出专注</span>
+            </button>
+          </div>
+
           {/* Desktop & Tablet Persona Info & Affinity Header */}
-          <div className="hidden md:flex px-4 lg:px-5 py-3 lg:py-3.5 border-b border-[#E4E7EC] flex-wrap items-center justify-between gap-2.5 lg:gap-4">
+          <div data-arena-chat-header className="hidden md:flex px-4 lg:px-5 py-3 lg:py-3.5 border-b border-[#E4E7EC] flex-wrap items-center justify-between gap-2.5 lg:gap-4">
             <div className="flex items-center gap-3.5 min-w-0">
               <AvatarImage
                 src={persona.avatarUrl}
@@ -2078,7 +2957,7 @@ export function TrainingArena({
                 className="w-11 h-11 rounded-full border border-[#E4E7EC] shrink-0"
               />
               <div className="min-w-0">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <h2 className="text-base font-semibold text-[#111827] truncate">
                     {persona.name}
                   </h2>
@@ -2092,9 +2971,17 @@ export function TrainingArena({
                     </span>
                   )}
                 </div>
-                <div className="mt-0.5 text-xs text-[#64748B] truncate">
-                  常玩：{persona.favoriteGames.join(' / ')} · 状态：{currentMood}
-                  {toneStyle !== 'default' ? ` · 语调：${activeToneOption.label}` : ''}
+                <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
+                  <PersonalityTraitIconStrip
+                    traits={activePersonaTraits}
+                    activeFeedback={lastTraitFeedback}
+                    variant="badge"
+                    onSelectTrait={handleOpenTraitInspector}
+                  />
+                  <span className="text-xs text-[#64748B] truncate">
+                    常玩：{persona.favoriteGames.slice(0, 3).join(' / ')} · 状态：{currentMood}
+                    {toneStyle !== 'default' ? ` · 语调：${activeToneOption.label}` : ''}
+                  </span>
                 </div>
               </div>
             </div>
@@ -2178,6 +3065,17 @@ export function TrainingArena({
                     隐藏OS
                   </>
                 )}
+              </button>
+
+              <button
+                type="button"
+                onClick={handleToggleFocusMode}
+                aria-pressed={isFocusMode}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#344054] hover:text-[#1D429E] bg-[#F7F8FA] hover:bg-[#EEF3FC] border border-[#E4E7EC] hover:border-[#C7D7F7] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                title="进入专注模式：隐藏顶部导航与侧边栏，全屏沉浸演练（Esc 退出）"
+              >
+                <Maximize2 className="w-3.5 h-3.5" />
+                <span>专注模式</span>
               </button>
 
               <div className="relative" ref={exportMenuRef}>
@@ -2289,9 +3187,23 @@ export function TrainingArena({
             </div>
           </div>
 
+          {/* Interactive Personality Trait Inspector & Live Editor */}
+          {isTraitInspectorOpen && (
+            <TraitInspectorPanel
+              personaName={persona.name}
+              activeTraits={activePersonaTraits}
+              focusedTraitId={focusedTraitId}
+              hasOverride={hasPersonaTraitOverride}
+              lastFeedback={lastTraitFeedback}
+              onToggleTrait={handleTogglePersonaTrait}
+              onResetTraits={handleResetPersonaTraits}
+              onClose={() => setIsTraitInspectorOpen(false)}
+            />
+          )}
+
           {/* Immersive Scenario Script Atmosphere Strip */}
           {activeScript && (
-            <div className="px-3.5 py-2 md:px-5 md:py-2.5 bg-[#F8FAFF] border-b border-[#E4E7EC] flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs shrink-0">
+            <div data-arena-script-strip className="px-3.5 py-2 md:px-5 md:py-2.5 bg-[#F8FAFF] border-b border-[#E4E7EC] flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs shrink-0">
               <div className="flex items-center gap-x-1.5 text-[#1D429E] min-w-0">
                 <MapPin className="w-3.5 h-3.5 shrink-0" />
                 <span className="font-semibold truncate">{activeScript.title}</span>
@@ -2306,8 +3218,37 @@ export function TrainingArena({
             </div>
           )}
 
+          {/* Stage 00 Dedicated Three-Phase Preset Drill Flow (环境观察 → 话题启动 → 礼貌撤离) */}
+          {drillStarted && isOfflineApproachStage && (
+            <OfflineApproachFlowBar
+              activePhase={offlineApproachPhase}
+              onSelectPhase={(phase) => setOfflineApproachPhase(phase)}
+              userGender={userProfile.gender}
+              scriptId={activeScriptId}
+              contextText={openingContextText}
+              primaryGame={persona.favoriteGames[0] || userProfile.favoriteGames[0] || '热门游戏'}
+              userTurnCount={userTurnCount}
+              latestBodyLanguage={latestOfflineBodyLanguage}
+              disabled={isBusy}
+              onFillInput={(text) => {
+                setInputText(text);
+                window.requestAnimationFrame(() => composerInputRef.current?.focus());
+              }}
+              onSendDirect={(text, targetPhase) => {
+                void handleSendMessage({
+                  overrideText: text,
+                  offlinePhase: targetPhase,
+                });
+              }}
+            />
+          )}
+
           {/* Chat Message Stream or Guided Initialization Panel */}
-          <div className="flex-1 min-h-0 overflow-y-auto px-3.5 py-3.5 md:px-5 md:py-5 space-y-3.5 md:space-y-4 bg-[#FAFBFD]">
+          <div
+            ref={chatStreamRef}
+            data-arena-message-stream
+            className="flex-1 min-h-0 overflow-y-auto px-3.5 py-3.5 md:px-5 md:py-5 space-y-3.5 md:space-y-4 bg-[#FAFBFD]"
+          >
             {(!drillStarted && userTurnCount === 0 && !isGeneratingScenario && !isTriggeringTwist) ||
             (messages.length === 0 && !isGeneratingScenario && !isTriggeringTwist) ? (
               <GuidedInitPanel
@@ -2330,6 +3271,16 @@ export function TrainingArena({
                   let runningTurn = 0;
                   return messages.map((msg) => {
                     if (msg.role === 'system') {
+                      if (msg.isRecalledNotice) {
+                        return (
+                          <div key={msg.id} className="text-center py-0.5">
+                            <span className="inline-block text-[11px] text-[#94A3B8] bg-[#F1F5F9]/85 px-2.5 py-0.5 rounded-md">
+                              {msg.text}
+                            </span>
+                          </div>
+                        );
+                      }
+
                       if (msg.twistEvent) {
                         return (
                           <div key={msg.id} className="py-1 flex justify-center">
@@ -2361,96 +3312,252 @@ export function TrainingArena({
                     }
 
                     const isUser = msg.role === 'user';
+                    if (!isUser && msg.isSceneObservation && isOfflineApproachStage) {
+                      return (
+                        <OfflineSceneObservationCard
+                          key={msg.id}
+                          personaName={persona.name}
+                          avatarUrl={persona.avatarUrl}
+                          observationText={msg.text}
+                          moodLabel={msg.moodLabel}
+                          timestamp={msg.timestamp}
+                          onAdvanceToInitiate={
+                            offlineApproachPhase === 'observe'
+                              ? () => setOfflineApproachPhase('initiate')
+                              : undefined
+                          }
+                        />
+                      );
+                    }
                     if (isUser) {
                       runningTurn += 1;
                     }
                     const turnSnapshot = runningTurn;
+                    const isHighlighted = highlightedMessageId === msg.id;
+                    const showAvatar = !isUser && !msg.isBurstContinuation;
 
                     return (
                       <div
                         key={msg.id}
-                        className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}
+                        data-chat-msg-id={msg.id}
+                        className={`flex flex-col transition-all rounded-xl ${
+                          isUser ? 'items-end' : 'items-start'
+                        } ${msg.isBurstContinuation ? '-mt-1.5' : ''} ${
+                          isHighlighted ? 'ring-2 ring-[#2554C7]/55 bg-[#EEF3FC]/60 p-1.5 -m-1.5' : ''
+                        }`}
                       >
                         <div
                           className={`flex items-end gap-2 md:gap-2.5 max-w-[90%] md:max-w-[85%] ${
                             isUser ? 'flex-row-reverse' : 'flex-row'
                           }`}
                         >
-                          {!isUser && (
-                            <AvatarImage
-                              src={persona.avatarUrl}
-                              alt={persona.name}
-                              fallbackText={persona.name}
-                              className="w-8 h-8 rounded-full border border-[#E4E7EC] shrink-0"
-                            />
-                          )}
-                          <div
-                            className={`px-3.5 py-2.5 md:px-4 rounded-2xl text-[15px] md:text-sm leading-relaxed ${
-                              isUser
-                                ? 'bg-[#2554C7] text-white rounded-br-sm'
-                                : 'bg-white text-[#111827] border border-[#E4E7EC] rounded-bl-sm'
-                            }`}
-                          >
-                            {msg.text}
+                          {!isUser &&
+                            (showAvatar ? (
+                              <AvatarImage
+                                src={persona.avatarUrl}
+                                alt={persona.name}
+                                fallbackText={persona.name}
+                                className="w-8 h-8 rounded-full border border-[#E4E7EC] shrink-0"
+                              />
+                            ) : (
+                              <div className="w-8 shrink-0" aria-hidden="true" />
+                            ))}
+
+                          <div className={`flex flex-col gap-1 ${isUser ? 'items-end' : 'items-start'}`}>
+                            {msg.replyTo && (
+                              <button
+                                type="button"
+                                onClick={() => handleJumpToMessage(msg.replyTo!.messageId)}
+                                className={`max-w-[260px] md:max-w-[320px] text-left px-2.5 py-1.5 rounded-xl border-l-2 text-[11px] leading-snug transition-colors cursor-pointer ${
+                                  isUser
+                                    ? 'bg-[#EEF3FC] border-[#2554C7] text-[#334155] hover:bg-[#E0EAFA]'
+                                    : 'bg-[#F1F5F9] border-[#94A3B8] text-[#475569] hover:bg-[#E2E8F0]'
+                                }`}
+                                title="点击定位到被引用的原消息"
+                              >
+                                <span className="font-semibold text-[#1D429E] mr-1">
+                                  回复 {msg.replyTo.senderName}：
+                                </span>
+                                <span className="line-clamp-1">{msg.replyTo.textPreview}</span>
+                              </button>
+                            )}
+
+                            {msg.messageType === 'sticker' && msg.sticker ? (
+                              <StickerBubble sticker={msg.sticker} isUser={isUser} />
+                            ) : msg.messageType === 'voice' && msg.voiceNote ? (
+                              <VoiceMessageBubble
+                                voiceNote={msg.voiceNote}
+                                isUser={isUser}
+                                speakerGender={isUser ? userProfile.gender : persona.gender}
+                                onMarkPlayed={() => handleMarkVoicePlayed(msg.id)}
+                              />
+                            ) : (
+                              <div
+                                className={`px-3.5 py-2.5 md:px-4 rounded-2xl text-[15px] md:text-sm leading-relaxed ${
+                                  isUser
+                                    ? 'bg-[#2554C7] text-white rounded-br-sm'
+                                    : 'bg-white text-[#111827] border border-[#E4E7EC] rounded-bl-sm'
+                                }`}
+                              >
+                                {msg.text}
+                              </div>
+                            )}
                           </div>
                         </div>
 
-                        {/* Optional Inner Thought & Timestamp */}
+                        {/* Optional Trait Trigger Feedback, Inner Thought, Read Receipt & Actions */}
                         <div
-                          className={`mt-1.5 flex flex-col gap-1 max-w-[80%] ${
+                          className={`mt-1.5 flex flex-col gap-1 max-w-[85%] ${
                             isUser ? 'items-end' : 'items-start pl-10'
                           }`}
                         >
+                          {!isUser && msg.traitFeedback && (
+                            <TraitFeedbackBanner
+                              feedback={msg.traitFeedback}
+                              onInspectTrait={handleOpenTraitInspector}
+                            />
+                          )}
+                          {!isUser && isOfflineApproachStage && msg.offlineBodyLanguage && (
+                            <OfflineBodyLanguageCard
+                              feedback={msg.offlineBodyLanguage}
+                              disabled={isBusy}
+                              onFillInput={(text) => {
+                                setInputText(text);
+                                window.requestAnimationFrame(() => composerInputRef.current?.focus());
+                              }}
+                              onSendDirect={(text) => {
+                                void handleSendMessage(text);
+                              }}
+                            />
+                          )}
                           {!isUser && showInnerThought && msg.innerThought && (
-                            <div className="text-xs text-[#475569] bg-[#F1F5F9] px-3 py-1.5 rounded-lg leading-relaxed">
+                            <div
+                              data-arena-focus-hide
+                              className="text-xs text-[#475569] bg-[#F1F5F9] px-3 py-1.5 rounded-lg leading-relaxed"
+                            >
                               <span className="font-medium text-[#1D429E]">内心OS：</span>
                               {msg.innerThought}
                             </div>
                           )}
                           <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#94A3B8] font-mono-num">
                             <span>{msg.timestamp}</span>
+                            {isUser &&
+                              !isOfflineApproachStage &&
+                              realisticPacingEnabled &&
+                              msg.deliveryStatus && (
+                                <span
+                                  className={`font-sans ${
+                                    msg.deliveryStatus === 'busy_later'
+                                      ? 'text-[#B45309] font-medium'
+                                      : msg.deliveryStatus === 'read'
+                                        ? 'text-[#2554C7]'
+                                        : 'text-[#94A3B8]'
+                                  }`}
+                                >
+                                  ·{' '}
+                                  {msg.deliveryStatus === 'sent'
+                                    ? '已送达'
+                                    : msg.deliveryStatus === 'busy_later'
+                                      ? '已读 · 暂时在忙'
+                                      : '已读'}
+                                </span>
+                              )}
                             {!isUser && msg.moodLabel && (
-                              <>
+                              <span data-arena-focus-hide className="inline-flex items-center gap-2">
                                 <span aria-hidden="true">·</span>
                                 <span>{msg.moodLabel}</span>
-                              </>
+                              </span>
                             )}
-                            {!isUser && showAffinity && typeof msg.affinityDelta === 'number' && msg.affinityDelta !== 0 && (
-                              <>
-                                <span aria-hidden="true">·</span>
+                            {!isUser &&
+                              showAffinity &&
+                              typeof msg.affinityDelta === 'number' &&
+                              msg.affinityDelta !== 0 && (
                                 <span
-                                  className={
-                                    msg.affinityDelta > 0 ? 'text-[#15803D]' : 'text-[#DC2626]'
-                                  }
+                                  data-arena-focus-hide
+                                  className="inline-flex items-center gap-2"
                                 >
-                                  好感 {msg.affinityDelta > 0 ? `+${msg.affinityDelta}` : msg.affinityDelta}
+                                  <span aria-hidden="true">·</span>
+                                  <span
+                                    className={
+                                      msg.affinityDelta > 0 ? 'text-[#15803D]' : 'text-[#DC2626]'
+                                    }
+                                  >
+                                    好感{' '}
+                                    {msg.affinityDelta > 0
+                                      ? `+${msg.affinityDelta}`
+                                      : msg.affinityDelta}
+                                  </span>
                                 </span>
-                              </>
-                            )}
-                            <span aria-hidden="true">·</span>
-                            <button
-                              type="button"
-                              onClick={() => handleAnnotateMessage(msg, turnSnapshot)}
-                              className="inline-flex items-center gap-1 min-h-[44px] md:min-h-0 px-2 md:px-0 -my-2 md:my-0 text-[#64748B] hover:text-[#2554C7] transition-colors cursor-pointer font-sans"
-                              title="引用该句记入演练笔记"
-                            >
-                              <NotebookPen className="w-3.5 h-3.5 md:w-3 md:h-3" />
-                              批注
-                            </button>
+                              )}
+                            <span className="inline-flex items-center gap-2">
+                              <span aria-hidden="true">·</span>
+                              <button
+                                type="button"
+                                onClick={() => handleQuoteReplyMessage(msg)}
+                                className="inline-flex items-center gap-1 min-h-[36px] md:min-h-0 px-1.5 md:px-0 -my-1.5 md:my-0 text-[#64748B] hover:text-[#2554C7] transition-colors cursor-pointer font-sans"
+                                title="引用这条消息进行针对性回复"
+                              >
+                                <CornerUpLeft className="w-3.5 h-3.5 md:w-3 md:h-3" />
+                                回复
+                              </button>
+                            </span>
+                            <span data-arena-focus-hide className="inline-flex items-center gap-2">
+                              <span aria-hidden="true">·</span>
+                              <button
+                                type="button"
+                                onClick={() => handleAnnotateMessage(msg, turnSnapshot)}
+                                className="inline-flex items-center gap-1 min-h-[36px] md:min-h-0 px-1.5 md:px-0 -my-1.5 md:my-0 text-[#64748B] hover:text-[#2554C7] transition-colors cursor-pointer font-sans"
+                                title="引用该句记入演练笔记"
+                              >
+                                <NotebookPen className="w-3.5 h-3.5 md:w-3 md:h-3" />
+                                批注
+                              </button>
+                            </span>
                           </div>
                         </div>
                       </div>
                     );
                   });
                 })()}
-
               </>
             )}
 
-            {isSending && (
+            {(isSending || isBurstTyping) && (
               <div className="flex items-center gap-2.5 text-xs text-[#64748B] pl-1">
                 <Loader2 className="w-4 h-4 animate-spin text-[#2554C7]" />
-                <span>{persona.name} 正在输入回复，狗头军师同步复盘中...</span>
+                <span>
+                  {typingHintText
+                    ? typingHintText
+                    : isOfflineApproachStage
+                      ? `${persona.name} 正在现场回应，狗头军师同步评估肢体与分寸中...`
+                      : isBurstTyping
+                        ? `${persona.name} 正在连发消息...`
+                        : `${persona.name} 正在输入回复，狗头军师同步复盘中...`}
+                </span>
+              </div>
+            )}
+
+            {busyPauseState && !isSending && !isBurstTyping && (
+              <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-[#FFFBEB] border border-[#FDE68A] text-xs text-[#92400E]">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Clock className="w-4 h-4 text-[#D97706] shrink-0" />
+                  <div className="min-w-0">
+                    <div className="font-medium truncate">
+                      {persona.name} 已读 · {busyPauseState.reason}（约{' '}
+                      <span className="font-mono-num">{busyPauseState.remainingSec}s</span> 后回复）
+                    </div>
+                    <div className="text-[11px] text-[#B45309]">
+                      可稳住静候，也可直接发消息测试「已读未回时追发」的真实反应
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => skipBusyPauseRef.current?.()}
+                  className="px-2.5 py-1 text-[11px] font-semibold text-[#92400E] bg-white hover:bg-[#FEF3C7] border border-[#F59E0B]/40 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  跳过等待
+                </button>
               </div>
             )}
 
@@ -2460,7 +3567,9 @@ export function TrainingArena({
                 <span>
                   {scenarioLoadingMode === 'blindbox'
                     ? '正在随机抽取全新异性同好盲盒与专属开场...'
-                    : `正在为 ${persona.name} 随机生成新的突发开场...`}
+                    : activeScript
+                      ? `正在为「${activeScript.shortTitle}」随机生成全新开场白...`
+                      : `正在为 ${persona.name} 随机生成新的突发开场...`}
                 </span>
               </div>
             )}
@@ -2485,6 +3594,7 @@ export function TrainingArena({
               isLoading={isLoadingIcebreakers}
               error={icebreakerError}
               disabled={isBusy}
+              isOfflineApproach={isOfflineApproachStage}
               onClose={() => setIsIcebreakerOpen(false)}
               onRefresh={() => void fetchSmartIcebreakers({ forceRefresh: true })}
               onFillInput={handleFillIcebreaker}
@@ -2496,6 +3606,24 @@ export function TrainingArena({
               onSwitchToFastEngine={() => {
                 onSwitchToFastEngine();
                 setIcebreakerError(null);
+              }}
+            />
+          )}
+
+          {/* Stage 00 Exclusive: Awkwardness Rescue Logic Branch Drawer */}
+          {isOfflineApproachStage && isAwkwardRescueOpen && (
+            <AwkwardRescueDrawer
+              latestFeedback={latestOfflineBodyLanguage}
+              disabled={isBusy}
+              onClose={() => setIsAwkwardRescueOpen(false)}
+              onFillInput={(text) => {
+                setInputText(text);
+                setIsAwkwardRescueOpen(false);
+                window.requestAnimationFrame(() => composerInputRef.current?.focus());
+              }}
+              onSendDirect={(text) => {
+                setIsAwkwardRescueOpen(false);
+                void handleSendMessage(text);
               }}
             />
           )}
@@ -2554,7 +3682,7 @@ export function TrainingArena({
           )}
 
           {/* Desktop Tone Style Selector Strip */}
-          <div className="hidden md:flex px-4 py-2 bg-[#FAFBFD] border-t border-[#E4E7EC] flex-wrap items-center justify-between gap-2 shrink-0">
+          <div data-arena-tone-strip className="hidden md:flex px-4 py-2 bg-[#FAFBFD] border-t border-[#E4E7EC] flex-wrap items-center justify-between gap-2 shrink-0">
             <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
               <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#526071] whitespace-nowrap shrink-0 mr-0.5">
                 <SlidersHorizontal className="w-3 h-3 text-[#2554C7]" />
@@ -2587,9 +3715,59 @@ export function TrainingArena({
             </span>
           </div>
 
+          {/* Optional Sticker Picker Popover */}
+          {isStickerPickerOpen && (
+            <StickerPickerPopover
+              disabled={isBusy}
+              onClose={() => setIsStickerPickerOpen(false)}
+              onSelect={(sticker) => {
+                void handleSendMessage({ sticker });
+              }}
+            />
+          )}
+
           {/* Composer Footer (Single compact bar on mobile, full toolbar on desktop) */}
-          <div className="px-2.5 py-2 md:p-4 bg-white border-t border-[#E4E7EC] md:space-y-2.5 shrink-0">
-            <div className="hidden md:flex flex-wrap items-center justify-between gap-2">
+          <div data-arena-composer-footer className="px-2.5 py-2 md:p-4 bg-white border-t border-[#E4E7EC] space-y-2 md:space-y-2.5 shrink-0">
+            {/* Active Quote-Reply Preview Strip */}
+            {replyTarget && (
+              <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-[#F1F5F9] border-l-2 border-[#2554C7] text-xs">
+                <div className="min-w-0 truncate text-[#334155]">
+                  <span className="font-semibold text-[#1D429E] mr-1">
+                    回复 {replyTarget.senderName}：
+                  </span>
+                  <span>{replyTarget.textPreview}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setReplyTarget(null)}
+                  className="p-0.5 text-[#64748B] hover:text-[#111827] shrink-0 cursor-pointer"
+                  aria-label="取消引用回复"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
+            {/* Active Voice-Message Composer Banner */}
+            {isVoiceComposerMode && (
+              <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-[#EEF3FC] border border-[#C7D8F8] text-xs text-[#1D429E]">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <Mic className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">
+                    模拟语音条模式：输入文字后将作为带波形与朗读的语音气泡发送
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsVoiceComposerMode(false)}
+                  className="px-1.5 py-0.5 text-[11px] font-medium hover:underline shrink-0 cursor-pointer"
+                >
+                  切回文字
+                </button>
+              </div>
+            )}
+
+            <div data-arena-composer-toolbar className="hidden md:flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
                 {drillStarted && userTurnCount === 0 && !isGeneratingScenario && (
                   <button
@@ -2610,7 +3788,7 @@ export function TrainingArena({
                       <Gamepad2 className="w-3.5 h-3.5" />
                     )}
                     <span>
-                      破冰语
+                      {isOfflineApproachStage ? '现场开场白' : '破冰语'}
                       {icebreakerSuggestions.length > 0 && (
                         <span className={`ml-1 font-mono-num text-[11px] ${isIcebreakerOpen ? 'text-white/85' : 'text-[#2554C7]'}`}>
                           ({icebreakerSuggestions.length})
@@ -2665,6 +3843,40 @@ export function TrainingArena({
                   自动突发：{autoTwistEnabled ? '开' : '关'}
                 </button>
 
+                {isOfflineApproachStage ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsIcebreakerOpen(false);
+                      setIsAwkwardRescueOpen((v) => !v);
+                    }}
+                    aria-expanded={isAwkwardRescueOpen}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap cursor-pointer ${
+                      isAwkwardRescueOpen
+                        ? 'bg-[#B45309] border-[#B45309] text-white'
+                        : 'bg-[#FFFBF5] border-[#F3DFC1] text-[#92400E] hover:bg-[#FFF3E0] hover:border-[#B45309]'
+                    }`}
+                    title="遇到冷场、加微信犹豫或被婉拒时，一键展开现场肢体配合与解围分支"
+                  >
+                    <LifeBuoy className="w-3.5 h-3.5" />
+                    尴尬救急
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setRealisticPacingEnabled((v) => !v)}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap cursor-pointer ${
+                      realisticPacingEnabled
+                        ? 'bg-[#EEF3FC] border-[#C7D8F8] text-[#1D429E]'
+                        : 'bg-white border-[#E4E7EC] text-[#64748B]'
+                    }`}
+                    title="开启后模拟分段气泡连发、撤回重发、已读状态与偶尔忙完再回节奏"
+                  >
+                    <Clock className="w-3.5 h-3.5" />
+                    真实节奏：{realisticPacingEnabled ? '开' : '关'}
+                  </button>
+                )}
+
                 <button
                   type="button"
                   onClick={handleResetDrill}
@@ -2708,11 +3920,12 @@ export function TrainingArena({
               </div>
             </div>
 
-            <div className="flex items-end gap-1.5 md:gap-2.5">
+            <div className="flex items-end gap-1.5 md:gap-2">
               {/* Mobile-only compact inline quick-tool buttons (replaces the bulky 5-button strip) */}
               {drillStarted && userTurnCount === 0 && !isGeneratingScenario && (
                 <button
                   type="button"
+                  data-arena-mobile-aux-btn
                   onClick={handleToggleIcebreakerDrawer}
                   disabled={isBusy}
                   aria-expanded={isIcebreakerOpen}
@@ -2736,6 +3949,7 @@ export function TrainingArena({
               )}
               <button
                 type="button"
+                data-arena-mobile-aux-btn
                 onClick={() => {
                   setIsIcebreakerOpen(false);
                   void handleRequestAssist();
@@ -2753,6 +3967,7 @@ export function TrainingArena({
               </button>
               <button
                 type="button"
+                data-arena-mobile-aux-btn
                 onClick={() => setShowMobileToolsSheet(true)}
                 className={`md:hidden relative inline-flex items-center justify-center w-10 h-11 rounded-xl border shrink-0 cursor-pointer ${
                   toneStyle !== 'default' || activeTwist
@@ -2764,6 +3979,64 @@ export function TrainingArena({
               >
                 <SlidersHorizontal className="w-4 h-4" />
               </button>
+
+              {/* Stage 00: Mobile Awkward Rescue button; Stages 01-05: WeChat Sticker & Voice Note buttons */}
+              {isOfflineApproachStage ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsIcebreakerOpen(false);
+                    setIsAwkwardRescueOpen((v) => !v);
+                  }}
+                  disabled={isBusy}
+                  aria-expanded={isAwkwardRescueOpen}
+                  className={`md:hidden inline-flex items-center justify-center w-10 h-11 rounded-xl border shrink-0 transition-colors cursor-pointer disabled:opacity-50 ${
+                    isAwkwardRescueOpen
+                      ? 'bg-[#B45309] border-[#B45309] text-white'
+                      : 'bg-[#FFFBF5] border-[#F3DFC1] text-[#92400E] active:bg-[#FFF3E0]'
+                  }`}
+                  aria-label="打开尴尬救急应对分支"
+                  title="尴尬救急"
+                >
+                  <LifeBuoy className="w-4 h-4" />
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setIsStickerPickerOpen((v) => !v)}
+                    disabled={isBusy}
+                    className={`inline-flex items-center justify-center w-10 h-11 md:w-10 md:h-[44px] rounded-xl md:rounded-lg border shrink-0 transition-colors cursor-pointer disabled:opacity-50 ${
+                      isStickerPickerOpen
+                        ? 'bg-[#2554C7] border-[#2554C7] text-white'
+                        : 'bg-[#F8FAFC] border-[#E4E7EC] text-[#475569] hover:text-[#1D429E] hover:border-[#C7D8F8] hover:bg-[#EEF3FC]'
+                    }`}
+                    aria-label="打开表情包面板"
+                    title="发送表情包"
+                  >
+                    <Smile className="w-4 h-4" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsVoiceComposerMode((v) => !v);
+                      setIsStickerPickerOpen(false);
+                      window.requestAnimationFrame(() => composerInputRef.current?.focus());
+                    }}
+                    disabled={isBusy}
+                    className={`inline-flex items-center justify-center w-10 h-11 md:w-10 md:h-[44px] rounded-xl md:rounded-lg border shrink-0 transition-colors cursor-pointer disabled:opacity-50 ${
+                      isVoiceComposerMode
+                        ? 'bg-[#2554C7] border-[#2554C7] text-white'
+                        : 'bg-[#F8FAFC] border-[#E4E7EC] text-[#475569] hover:text-[#1D429E] hover:border-[#C7D8F8] hover:bg-[#EEF3FC]'
+                    }`}
+                    aria-label={isVoiceComposerMode ? '关闭模拟语音条模式' : '切换为模拟语音条发送'}
+                    title={isVoiceComposerMode ? '当前为模拟语音条模式（点击切回文字）' : '发送模拟语音条'}
+                  >
+                    <Mic className="w-4 h-4" />
+                  </button>
+                </>
+              )}
 
               <textarea
                 ref={composerInputRef}
@@ -2777,9 +4050,19 @@ export function TrainingArena({
                   }
                 }}
                 placeholder={
-                  activeTwist
-                    ? `应对「${activeTwist.title}」，回复 ${persona.name}...`
-                    : `回复 ${persona.name}...`
+                  isOfflineApproachStage
+                    ? activeTwist
+                      ? `面对现场突发「${activeTwist.title}」，你准备怎么自然应对...`
+                      : `输入你在现场准备对 ${persona.name} 自然说出的话（留意上方肢体信号与距离感）...`
+                    : isVoiceComposerMode
+                      ? `输入要发给 ${persona.name} 的模拟语音内容...`
+                      : busyPauseState
+                        ? `${persona.name} 暂时在忙，可静候或输入追发测试反应...`
+                        : replyTarget
+                          ? `针对「${replyTarget.textPreview}」回复 ${persona.name}...`
+                          : activeTwist
+                            ? `应对「${activeTwist.title}」，回复 ${persona.name}...`
+                            : `回复 ${persona.name}...`
                 }
                 className="flex-1 min-h-[44px] max-h-[96px] md:min-h-[56px] md:max-h-[108px] px-3 py-2.5 text-[15px] md:text-sm bg-[#F7F8FA] border border-[#E4E7EC] rounded-xl md:rounded-lg text-[#111827] placeholder:text-[#94A3B8] focus:outline-none focus:border-[#2554C7] focus:bg-white resize-none leading-snug"
               />
@@ -2789,8 +4072,18 @@ export function TrainingArena({
                 disabled={isBusy || !inputText.trim()}
                 className="inline-flex items-center justify-center gap-1 md:gap-1.5 px-3.5 md:px-5 min-w-[60px] md:min-w-[72px] h-11 md:min-h-[44px] text-sm font-medium text-white bg-[#2554C7] hover:bg-[#1E44A5] active:bg-[#193A8E] disabled:bg-[#94A3B8] rounded-xl md:rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:cursor-not-allowed"
               >
-                <Send className="w-4 h-4" />
-                <span className="hidden sm:inline">发送</span>
+                {!isOfflineApproachStage && isVoiceComposerMode ? (
+                  <Mic className="w-4 h-4" />
+                ) : (
+                  <Send className="w-4 h-4" />
+                )}
+                <span className="hidden sm:inline">
+                  {isOfflineApproachStage
+                    ? '说出'
+                    : isVoiceComposerMode
+                      ? '发语音'
+                      : '发送'}
+                </span>
               </button>
             </div>
           </div>
@@ -2949,6 +4242,14 @@ export function TrainingArena({
                   <h3 className="text-xs font-semibold text-[#111827] mb-2">
                     对方档案观察（{persona.name} · {persona.difficulty}）
                   </h3>
+                  <div className="mb-3">
+                    <PersonalityTraitIconStrip
+                      traits={activePersonaTraits}
+                      activeFeedback={lastTraitFeedback}
+                      variant="card"
+                      onSelectTrait={handleOpenTraitInspector}
+                    />
+                  </div>
                   <p className="text-xs text-[#475569] leading-relaxed">
                     {persona.personalitySummary}
                   </p>
@@ -3225,6 +4526,65 @@ export function TrainingArena({
                 />
               </label>
 
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-medium text-[#344054]">性格标签（选 1～3 个）</span>
+                  <span className="text-[11px] font-mono-num text-[#64748B]">
+                    已选 {customTraits.length}/3
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {PERSONALITY_TRAITS.map((trait) => {
+                    const selected = customTraits.includes(trait.id);
+                    const atLimit = !selected && customTraits.length >= 3;
+                    return (
+                      <button
+                        key={trait.id}
+                        type="button"
+                        disabled={atLimit}
+                        onClick={() => {
+                          setCustomTraits((prev) =>
+                            prev.includes(trait.id)
+                              ? prev.length > 1
+                                ? prev.filter((id) => id !== trait.id)
+                                : prev
+                              : prev.length < 3
+                                ? [...prev, trait.id]
+                                : prev
+                          );
+                        }}
+                        title={trait.shortDesc}
+                        className={`flex items-center gap-2 p-1.5 text-left rounded-lg border transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                          selected
+                            ? `${trait.bgClass} ${trait.borderClass} ${trait.textClass}`
+                            : 'bg-[#F7F8FA] border-[#E4E7EC] text-[#475569] hover:bg-white hover:border-[#CBD5E1]'
+                        }`}
+                      >
+                        <span
+                          className={`w-6 h-6 rounded-md border inline-flex items-center justify-center shrink-0 ${
+                            selected
+                              ? trait.iconBoxClass
+                              : 'bg-white border-[#E2E8F0] text-[#64748B]'
+                          }`}
+                        >
+                          <TraitVisualIcon iconKey={trait.iconKey} className="w-3.5 h-3.5 shrink-0" />
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <div className="text-xs font-semibold truncate">{trait.label}</div>
+                          <div
+                            className={`text-[10px] truncate ${
+                              selected ? trait.subtextClass : 'text-[#64748B]'
+                            }`}
+                          >
+                            {trait.shortDesc}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               <label className="block">
                 <span className="text-xs font-medium text-[#344054]">性格特点与互动难点</span>
                 <textarea
@@ -3453,7 +4813,7 @@ export function TrainingArena({
                 </div>
               </div>
 
-              {/* 5 Relationship Stages */}
+              {/* Special Stage 00 + 5 Relationship Stages */}
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-2">
                   <div className="text-xs font-semibold text-[#526071]">关系推进阶段</div>
@@ -3462,18 +4822,31 @@ export function TrainingArena({
                 <div className="grid grid-cols-2 gap-2">
                   {TRAINING_STAGES.map((st) => {
                     const isSelected = st.id === stage.id;
+                    const isZero = st.order === 0;
                     return (
                       <button
                         key={st.id}
                         type="button"
                         onClick={() => handleChangeStage(st.id)}
-                        className={`h-11 px-3 rounded-xl border text-xs font-medium text-left transition-colors cursor-pointer ${
+                        className={`h-11 px-3 rounded-xl border text-xs font-medium text-left transition-colors flex items-center gap-1.5 cursor-pointer ${
                           isSelected
-                            ? 'bg-[#EEF3FC] border-[#2554C7] text-[#1D429E]'
-                            : 'bg-white border-[#E4E7EC] text-[#344054]'
+                            ? isZero
+                              ? 'bg-[#FFFBEB] border-[#F59E0B] text-[#B45309]'
+                              : 'bg-[#EEF3FC] border-[#2554C7] text-[#1D429E]'
+                            : isZero
+                              ? 'bg-[#FFFBEB]/50 border-[#FDE68A] text-[#B45309]'
+                              : 'bg-white border-[#E4E7EC] text-[#344054]'
                         }`}
                       >
-                        0{st.order}. {st.shortName}
+                        {isZero && (
+                          <span
+                            className="w-1.5 h-1.5 rounded-full bg-[#F59E0B] shrink-0"
+                            aria-hidden="true"
+                          />
+                        )}
+                        <span>
+                          0{st.order}. {st.shortName}
+                        </span>
                       </button>
                     );
                   })}
@@ -3709,6 +5082,34 @@ export function TrainingArena({
                 >
                   <Zap className="w-4 h-4" />
                   自动突发：{autoTwistEnabled ? '开' : '关'}
+                </button>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={realisticPacingEnabled}
+                  onClick={() => setRealisticPacingEnabled((v) => !v)}
+                  className={`col-span-2 h-11 px-3.5 rounded-xl border text-xs font-medium flex items-center justify-between gap-2 cursor-pointer ${
+                    realisticPacingEnabled
+                      ? 'bg-[#EEF3FC] border-[#2554C7] text-[#1D429E]'
+                      : 'bg-white border-[#E4E7EC] text-[#526071]'
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <Clock className="w-4 h-4" />
+                    真实节奏（连发气泡 · 撤回重发 · 忙完再回）
+                  </span>
+                  <span
+                    aria-hidden="true"
+                    className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${
+                      realisticPacingEnabled ? 'bg-[#2554C7]' : 'bg-[#CBD5E1]'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-4 w-4 rounded-full bg-white shadow-xs transition-transform ${
+                        realisticPacingEnabled ? 'translate-x-4.5' : 'translate-x-0.5'
+                      }`}
+                    />
+                  </span>
                 </button>
               </div>
 

@@ -77,6 +77,7 @@ function resolveStageIdFromName(stageName: string): TrainingStageId | null {
     (s) => s.name === normalized || s.shortName === normalized || normalized.includes(s.shortName)
   );
   if (matched) return matched.id;
+  if (/搭讪|陌生|漫展|零号|00/.test(normalized)) return 'stranger_approach';
   if (/破冰/.test(normalized)) return 'icebreaker';
   if (/共鸣|深入/.test(normalized)) return 'shared_interest';
   if (/暧昧|推拉/.test(normalized)) return 'playful_spark';

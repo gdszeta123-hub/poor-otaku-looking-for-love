@@ -65,7 +65,14 @@ else
 fi
 
 # 4. 一步选择平台并粘贴 API Key，确认后立即启动
+trim_secret() {
+  printf '%s' "$1" | tr -d '\r\n"'\'' '
+}
+
 echo ""
+if [ -f ".env" ]; then
+  echo "[提示] 检测到当前目录已存在 .env 配置文件，直接回车即可沿用其中的 API Key 启动。"
+fi
 echo "------------------------------------------------------------"
 echo "[4/4] 选择 AI 平台并输入 API Key（输入隐藏，仅驻留本次内存）"
 echo "  1) DeepSeek"
@@ -73,26 +80,30 @@ echo "  2) Gemini (Google)"
 echo "  3) ChatGPT (OpenAI)"
 echo "  4) Claude (Anthropic)"
 echo "  5) 豆包 (火山方舟)"
-echo "  直接回车：跳过并立即启动网页"
+echo "  直接回车：跳过 / 沿用 .env 配置并立即启动网页"
 echo "------------------------------------------------------------"
 read -r -p "请输入编号 [1-5] 或直接回车启动: " CHOICE
+CHOICE="$(trim_secret "${CHOICE:-}")"
 
 case "${CHOICE:-}" in
   1)
     read -r -s -p "请粘贴 DeepSeek API Key 并回车启动: " INPUT_KEY
     echo ""
-    [ -n "$INPUT_KEY" ] && export DEEPSEEK_API_KEY="$INPUT_KEY"
+    CLEAN_KEY="$(trim_secret "${INPUT_KEY:-}")"
+    [ -n "$CLEAN_KEY" ] && export DEEPSEEK_API_KEY="$CLEAN_KEY"
     ;;
   2)
     read -r -s -p "请粘贴 Gemini API Key 并回车启动: " INPUT_KEY
     echo ""
-    [ -n "$INPUT_KEY" ] && export GEMINI_API_KEY="$INPUT_KEY"
+    CLEAN_KEY="$(trim_secret "${INPUT_KEY:-}")"
+    [ -n "$CLEAN_KEY" ] && export GEMINI_API_KEY="$CLEAN_KEY"
     ;;
   3)
     read -r -s -p "请粘贴 ChatGPT (OpenAI) API Key 并回车启动: " INPUT_KEY
     echo ""
-    if [ -n "$INPUT_KEY" ]; then
-      export OPENAI_COMPAT_API_KEY="$INPUT_KEY"
+    CLEAN_KEY="$(trim_secret "${INPUT_KEY:-}")"
+    if [ -n "$CLEAN_KEY" ]; then
+      export OPENAI_COMPAT_API_KEY="$CLEAN_KEY"
       export OPENAI_COMPAT_BASE_URL="https://api.openai.com/v1"
       export OPENAI_COMPAT_MODEL="gpt-5"
     fi
@@ -100,8 +111,9 @@ case "${CHOICE:-}" in
   4)
     read -r -s -p "请粘贴 Claude (Anthropic) API Key 并回车启动: " INPUT_KEY
     echo ""
-    if [ -n "$INPUT_KEY" ]; then
-      export OPENAI_COMPAT_API_KEY="$INPUT_KEY"
+    CLEAN_KEY="$(trim_secret "${INPUT_KEY:-}")"
+    if [ -n "$CLEAN_KEY" ]; then
+      export OPENAI_COMPAT_API_KEY="$CLEAN_KEY"
       export OPENAI_COMPAT_BASE_URL="https://api.anthropic.com/v1"
       export OPENAI_COMPAT_MODEL="claude-sonnet-4-5"
     fi
@@ -110,10 +122,12 @@ case "${CHOICE:-}" in
     read -r -s -p "请粘贴 豆包 (火山方舟) API Key: " INPUT_KEY
     echo ""
     read -r -p "请输入豆包模型/接入点 ID (直接回车默认 doubao-seed-1-6-250615): " INPUT_MODEL
-    if [ -n "$INPUT_KEY" ]; then
-      export OPENAI_COMPAT_API_KEY="$INPUT_KEY"
+    CLEAN_KEY="$(trim_secret "${INPUT_KEY:-}")"
+    CLEAN_MODEL="$(trim_secret "${INPUT_MODEL:-}")"
+    if [ -n "$CLEAN_KEY" ]; then
+      export OPENAI_COMPAT_API_KEY="$CLEAN_KEY"
       export OPENAI_COMPAT_BASE_URL="https://ark.cn-beijing.volces.com/api/v3"
-      export OPENAI_COMPAT_MODEL="${INPUT_MODEL:-doubao-seed-1-6-250615}"
+      export OPENAI_COMPAT_MODEL="${CLEAN_MODEL:-doubao-seed-1-6-250615}"
     fi
     ;;
   *)
@@ -135,12 +149,17 @@ if [ "${LAN_MODE:-}" = "y" ] || [ "${LAN_MODE:-}" = "Y" ]; then
 fi
 
 echo ""
-echo "正在启动同频演练室，浏览器将自动打开 http://localhost:3000"
+echo "正在启动同频演练室，服务就绪后浏览器将自动打开 http://localhost:3000"
 echo "(按 Ctrl+C 停止服务并自动清除内存中的密钥)"
 echo ""
 
 (
-  sleep 2
+  for _ in $(seq 1 30); do
+    if curl -fsS "http://127.0.0.1:3000/api/health" >/dev/null 2>&1; then
+      break
+    fi
+    sleep 0.5
+  done
   if command -v open >/dev/null 2>&1; then
     open "http://localhost:3000" >/dev/null 2>&1 || true
   elif command -v xdg-open >/dev/null 2>&1; then

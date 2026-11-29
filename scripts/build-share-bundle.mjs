@@ -28,6 +28,8 @@ const INCLUDE_ENTRIES = [
 const EXCLUDE_SEGMENTS = new Set([
   'node_modules',
   'dist',
+  'dev-dist',
+  '.offline-build-tmp',
   'release',
   '.git',
   '.aistudio',

@@ -6,6 +6,13 @@ import os from 'os';
 import path from 'path';
 import { defineConfig, type Plugin } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
+import {
+  buildOfflineLoaderHeadStyle,
+  buildOfflineLoaderOverlayMarkup,
+  buildProgressivePayloadAndRunner,
+  type OfflineCssPayload,
+  type OfflineJsPayload,
+} from './scripts/offlineLoadingShell.ts';
 
 const VIRTUAL_SKILL_ID = 'virtual:embedded-goutoujunshi';
 const RESOLVED_VIRTUAL_SKILL_ID = '\0' + VIRTUAL_SKILL_ID;
@@ -366,6 +373,8 @@ export function buildOfflineSingleHtml(
   }
 
   let html = fs.readFileSync(indexPath, 'utf-8');
+  const cssPayloads: OfflineCssPayload[] = [];
+  const jsPayloads: OfflineJsPayload[] = [];
   let inlinedCssCount = 0;
   let inlinedJsCount = 0;
   let inlinedCssBytes = 0;
@@ -412,44 +421,50 @@ export function buildOfflineSingleHtml(
     }
   );
 
-  // 3. Read & inline all <link rel="stylesheet" href="..."> CSS files via fs
+  // 3. Collect all <link rel="stylesheet" href="..."> CSS files via fs for progressive injection
   html = html.replace(
-    /<link[^>]*rel=["']stylesheet["'][^>]*href=["']([^"']+)["'][^>]*>/gi,
+    /<link[^>]*rel=["']stylesheet["'][^>]*href=["']([^"']+)["'][^>]*>\s*/gi,
     (fullMatch, href: string) => {
       const cssFile = resolveBuiltAssetPath(sourceDir, href);
       if (!cssFile) return fullMatch;
-      const cssText = fs.readFileSync(cssFile, 'utf-8').replace(/<\/style>/gi, '<\\/style>');
+      const cssText = fs.readFileSync(cssFile, 'utf-8');
+      const bytes = Buffer.byteLength(cssText, 'utf-8');
       inlinedCssCount += 1;
-      inlinedCssBytes += Buffer.byteLength(cssText, 'utf-8');
-      return `<style data-inlined-from="${path.basename(cssFile)}">${cssText}</style>`;
+      inlinedCssBytes += bytes;
+      cssPayloads.push({ name: path.basename(cssFile), content: cssText, bytes });
+      return '';
     }
   );
 
   // Also handle href appearing before rel="stylesheet"
   html = html.replace(
-    /<link[^>]*href=["']([^"']+)["'][^>]*rel=["']stylesheet["'][^>]*>/gi,
+    /<link[^>]*href=["']([^"']+)["'][^>]*rel=["']stylesheet["'][^>]*>\s*/gi,
     (fullMatch, href: string) => {
       const cssFile = resolveBuiltAssetPath(sourceDir, href);
       if (!cssFile) return fullMatch;
-      const cssText = fs.readFileSync(cssFile, 'utf-8').replace(/<\/style>/gi, '<\\/style>');
+      const cssText = fs.readFileSync(cssFile, 'utf-8');
+      const bytes = Buffer.byteLength(cssText, 'utf-8');
       inlinedCssCount += 1;
-      inlinedCssBytes += Buffer.byteLength(cssText, 'utf-8');
-      return `<style data-inlined-from="${path.basename(cssFile)}">${cssText}</style>`;
+      inlinedCssBytes += bytes;
+      cssPayloads.push({ name: path.basename(cssFile), content: cssText, bytes });
+      return '';
     }
   );
 
-  // 4. Read & inline all <script ... src="..."> JS bundles via fs
+  // 4. Collect all <script ... src="..."> JS bundles via fs for progressive unpacking & execution
   html = html.replace(
-    /<script([^>]*)src=["']([^"']+)["']([^>]*)>\s*<\/script>/gi,
+    /<script([^>]*)src=["']([^"']+)["']([^>]*)>\s*<\/script>\s*/gi,
     (fullMatch, before: string, src: string, after: string) => {
       const jsFile = resolveBuiltAssetPath(sourceDir, src);
       if (!jsFile) return fullMatch;
-      const jsText = fs.readFileSync(jsFile, 'utf-8').replace(/<\/script>/gi, '<\\/script>');
+      const jsText = fs.readFileSync(jsFile, 'utf-8');
+      const bytes = Buffer.byteLength(jsText, 'utf-8');
       inlinedJsCount += 1;
-      inlinedJsBytes += Buffer.byteLength(jsText, 'utf-8');
+      inlinedJsBytes += bytes;
       const attrs = `${before} ${after}`.trim();
-      const isClassicIife = !/\btype=["']module["']/i.test(attrs);
-      return isClassicIife ? `<script>${jsText}</script>` : `<script type="module">${jsText}</script>`;
+      const isModule = /\btype=["']module["']/i.test(attrs);
+      jsPayloads.push({ name: path.basename(jsFile), content: jsText, bytes, isModule });
+      return '';
     }
   );
 
@@ -457,44 +472,73 @@ export function buildOfflineSingleHtml(
   if (inlinedCssCount === 0) {
     const directCss = path.join(sourceDir, 'bundle.css');
     if (fs.existsSync(directCss)) {
-      const cssText = fs.readFileSync(directCss, 'utf-8').replace(/<\/style>/gi, '<\\/style>');
-      html = html.replace('</head>', `  <style>${cssText}</style>\n  </head>`);
+      const cssText = fs.readFileSync(directCss, 'utf-8');
+      const bytes = Buffer.byteLength(cssText, 'utf-8');
+      cssPayloads.push({ name: 'bundle.css', content: cssText, bytes });
       inlinedCssCount += 1;
-      inlinedCssBytes += Buffer.byteLength(cssText, 'utf-8');
+      inlinedCssBytes += bytes;
     }
   }
   if (inlinedJsCount === 0) {
     const directJs = path.join(sourceDir, 'bundle.js');
     if (fs.existsSync(directJs)) {
-      const jsText = fs.readFileSync(directJs, 'utf-8').replace(/<\/script>/gi, '<\\/script>');
-      if (/<script[^>]+src=["']\/src\/main\.tsx["'][^>]*>\s*<\/script>/i.test(html)) {
-        html = html.replace(
-          /<script[^>]+src=["']\/src\/main\.tsx["'][^>]*>\s*<\/script>/i,
-          `<!-- TONGPIN_OFFLINE_SEED_SLOT -->\n    <script>${jsText}</script>`
-        );
-      } else {
-        html = html.replace(
-          '</body>',
-          `  <!-- TONGPIN_OFFLINE_SEED_SLOT -->\n    <script>${jsText}</script>\n  </body>`
-        );
-      }
+      const jsText = fs.readFileSync(directJs, 'utf-8');
+      const bytes = Buffer.byteLength(jsText, 'utf-8');
+      // Remove dev entry <script src="/src/main.tsx"> if reading template index.html
+      html = html.replace(/<script[^>]+src=["']\/src\/main\.tsx["'][^>]*>\s*<\/script>\s*/gi, '');
+      jsPayloads.push({ name: 'bundle.js', content: jsText, bytes, isModule: false });
       inlinedJsCount += 1;
-      inlinedJsBytes += Buffer.byteLength(jsText, 'utf-8');
+      inlinedJsBytes += bytes;
     }
   }
 
-  // 6. Optionally re-compress embedded raster data:image URIs when requested in standalone calls
+  // 6. Optionally re-compress embedded raster data:image URIs before chunking payloads
   if (imageCompression?.recompressEmbeddedDataUris) {
+    const recompressStr = (source: string) =>
+      source.replace(
+        /data:image\/(jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=]{2000,})/g,
+        (_fullMatch, rawType: string, b64Data: string) => {
+          const mime = rawType === 'jpg' ? 'image/jpeg' : `image/${rawType}`;
+          const rawBuf = Buffer.from(b64Data, 'base64');
+          const isHeroLike = rawBuf.length > 60_000;
+          return compressImageBufferToDataUri(rawBuf, mime, isHeroLike, imageCompression);
+        }
+      );
+
+    html = recompressStr(html);
+    for (const css of cssPayloads) {
+      css.content = recompressStr(css.content);
+      css.bytes = Buffer.byteLength(css.content, 'utf-8');
+    }
+    for (const js of jsPayloads) {
+      js.content = recompressStr(js.content);
+      js.bytes = Buffer.byteLength(js.content, 'utf-8');
+    }
+    inlinedCssBytes = cssPayloads.reduce((sum, c) => sum + c.bytes, 0);
+    inlinedJsBytes = jsPayloads.reduce((sum, j) => sum + j.bytes, 0);
+  }
+
+  // 7. Inject critical full-screen loading overlay styles in <head>, instant overlay at top of <body>,
+  //    and progressive CSS/JS payload chunks + bootstrap runner at bottom of <body>
+  const loaderHeadStyle = buildOfflineLoaderHeadStyle();
+  const loaderOverlayMarkup = buildOfflineLoaderOverlayMarkup('离线完全包 · 单文件免部署');
+  const progressivePayloads = buildProgressivePayloadAndRunner(cssPayloads, jsPayloads, {
+    variantLabel: '离线完全包 · 单文件免部署',
+    jsChunkCount: 8,
+  });
+
+  html = html.replace('</head>', () => `    ${loaderHeadStyle}\n  </head>`);
+  html = html.replace(/<body([^>]*)>/i, (_match, attrs: string) => `<body${attrs}>\n    ${loaderOverlayMarkup}`);
+
+  // Ensure the offline seed slot marker exists right after <div id="root"></div>
+  if (!html.includes('<!-- TONGPIN_OFFLINE_SEED_SLOT -->')) {
     html = html.replace(
-      /data:image\/(jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=]{2000,})/g,
-      (fullMatch, rawType: string, b64Data: string) => {
-        const mime = rawType === 'jpg' ? 'image/jpeg' : `image/${rawType}`;
-        const rawBuf = Buffer.from(b64Data, 'base64');
-        const isHeroLike = rawBuf.length > 60_000;
-        return compressImageBufferToDataUri(rawBuf, mime, isHeroLike, imageCompression);
-      }
+      '<div id="root"></div>',
+      () => '<div id="root"></div>\n    <!-- TONGPIN_OFFLINE_SEED_SLOT -->'
     );
   }
+
+  html = html.replace('</body>', () => `    ${progressivePayloads}\n  </body>`);
 
   // Count total embedded data:image bytes inside the final HTML for size diagnostics
   const embeddedImageMatches = html.match(/data:image\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=]+/g) ?? [];
@@ -504,14 +548,6 @@ export function buildOfflineSingleHtml(
   }
   if (embeddedDataUriBytes > inlinedAssetBytes) {
     inlinedAssetBytes = embeddedDataUriBytes;
-  }
-
-  // Ensure the offline seed slot marker exists right after <div id="root"></div>
-  if (!html.includes('<!-- TONGPIN_OFFLINE_SEED_SLOT -->')) {
-    html = html.replace(
-      '<div id="root"></div>',
-      '<div id="root"></div>\n    <!-- TONGPIN_OFFLINE_SEED_SLOT -->'
-    );
   }
 
   // Update page title to clearly identify the complete offline single-file build
