@@ -5,6 +5,7 @@ import type { SkillDocSummary } from '../types/training';
 interface SkillPackLibraryProps {
   pinnedSkillPaths: string[];
   onTogglePinSkill: (docPath: string) => void;
+  onClearPinnedSkills?: () => void;
 }
 
 interface CatalogResponse {
@@ -17,6 +18,7 @@ interface CatalogResponse {
 export function SkillPackLibrary({
   pinnedSkillPaths,
   onTogglePinSkill,
+  onClearPinnedSkills,
 }: SkillPackLibraryProps) {
   const [catalog, setCatalog] = useState<CatalogResponse | null>(null);
   const [loadingCatalog, setLoadingCatalog] = useState(true);
@@ -144,6 +146,15 @@ export function SkillPackLibrary({
             <span>共 {catalog.docs.length} 份文档</span>
             <span aria-hidden="true">·</span>
             <span>已钉选 {pinnedSkillPaths.length} / 2</span>
+            {pinnedSkillPaths.length > 0 && onClearPinnedSkills && (
+              <button
+                type="button"
+                onClick={onClearPinnedSkills}
+                className="font-sans px-2 py-0.5 text-[11px] font-medium text-[#526071] hover:text-[#DC2626] bg-[#F8FAFC] hover:bg-[#FEF2F2] border border-[#E4E7EC] hover:border-[#FECACA] rounded transition-colors cursor-pointer"
+              >
+                清空钉选
+              </button>
+            )}
           </div>
         )}
       </div>

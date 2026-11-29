@@ -21,12 +21,12 @@ export function TopBar({ activeView, onSelectView, onStartNewDrill }: TopBarProp
 
   return (
     <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-sm border-b border-[#E4E7EC] shrink-0">
-      <div className="max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8 h-14 md:h-16 flex items-center justify-between gap-3 md:gap-8">
+      <div className="max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8 h-12 md:h-16 flex items-center justify-between gap-2 md:gap-8">
         {/* Zone 1: Single-line Brand Wordmark */}
         <button
           type="button"
           onClick={() => onSelectView('arena')}
-          className="min-h-[44px] inline-flex items-center font-display text-base md:text-lg font-bold tracking-tight text-[#111827] whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2554C7] rounded"
+          className="h-10 md:min-h-[44px] inline-flex items-center font-display text-[15px] md:text-lg font-bold tracking-tight text-[#111827] whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2554C7] rounded"
         >
           同频演练室
         </button>
@@ -62,25 +62,25 @@ export function TopBar({ activeView, onSelectView, onStartNewDrill }: TopBarProp
         </nav>
 
         {/* Zone 3: Primary Action (+ mobile-only API Config shortcut) */}
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 md:gap-2 shrink-0">
           <button
             type="button"
             onClick={() => onSelectView(isApiActive ? 'arena' : 'api-config')}
-            className={`md:hidden inline-flex items-center justify-center gap-1.5 px-3 min-h-[44px] min-w-[44px] text-xs font-medium rounded-xl border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`md:hidden inline-flex items-center justify-center gap-1 px-2.5 h-8 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               isApiActive
                 ? 'bg-[#EEF3FC] border-[#2554C7] text-[#1D429E]'
                 : 'bg-white border-[#D0D5DD] text-[#344054] active:bg-[#F8FAFC]'
             }`}
             aria-label="打开 API 配置中心"
           >
-            <Settings2 className="w-4 h-4" />
+            <Settings2 className="w-3.5 h-3.5" />
             <span>API</span>
           </button>
 
           <button
             type="button"
             onClick={onStartNewDrill}
-            className="px-3.5 md:px-4 min-h-[44px] md:min-h-0 md:py-2 text-xs md:text-sm font-medium text-white bg-[#2554C7] hover:bg-[#1E44A5] active:bg-[#193A8E] rounded-xl md:rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-[#2554C7]"
+            className="px-3 md:px-4 h-8 md:h-auto md:py-2 text-xs md:text-sm font-medium text-white bg-[#2554C7] hover:bg-[#1E44A5] active:bg-[#193A8E] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-[#2554C7]"
           >
             <span className="md:hidden">新建</span>
             <span className="hidden md:inline">新建演练</span>

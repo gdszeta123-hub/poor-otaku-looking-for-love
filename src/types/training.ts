@@ -59,6 +59,9 @@ export interface EngineTestResult {
   latencyMs: number;
   message: string;
   testedAt: string;
+  keyValid?: boolean;
+  modelReachable?: boolean;
+  isDraftTest?: boolean;
 }
 
 export type ModelCatalogTarget = 'deepseek' | 'gemini' | 'openai' | 'anthropic' | 'doubao' | 'env';
@@ -144,6 +147,38 @@ export interface ProfileDiagnosis {
   generatedAt: string;
 }
 
+export type HobbyKnowledgeModeType =
+  | '单机/非对抗'
+  | '双人/多人合作'
+  | '竞技对战/排位'
+  | 'MMO/大型多人'
+  | '抽卡/开放世界/二游'
+  | '派对/推理/桌游'
+  | '生活兴趣';
+
+export interface HobbyKnowledgeEntry {
+  canonicalName: string;
+  aliases: string[];
+  category: 'game' | 'hobby';
+  modeType: HobbyKnowledgeModeType;
+  coreConcept: string;
+  playerSlang: string[];
+  verifiedFacts: string;
+  avoidMistakes: string;
+  source: 'builtin' | 'web_synced';
+  sources?: WebIntelSource[];
+  updatedAt?: string;
+}
+
+export interface HobbyKnowledgeSyncResult {
+  entries: HobbyKnowledgeEntry[];
+  newlySynced: string[];
+  alreadyCovered: string[];
+  failedTopics: string[];
+  usedModel?: string;
+  fallbackTriggered?: boolean;
+}
+
 export interface Persona {
   id: string;
   gender?: UserGender; // Persona's own gender ('female' for male edition, 'male' for female edition)
@@ -180,6 +215,22 @@ export interface ReplyOption {
   text: string;
   whyItWorks: string;
   riskAndBranch: string;
+}
+
+export interface SmartIcebreakerSuggestion {
+  angleLabel: string;
+  gameHook: string;
+  text: string;
+  whyItFits: string;
+  citedIntelTopic?: string;
+}
+
+export interface SmartIcebreakerResult {
+  suggestions: SmartIcebreakerSuggestion[];
+  matchedGames: string[];
+  usedIntelTopics: string[];
+  usedModel?: string;
+  fallbackTriggered?: boolean;
 }
 
 export interface CoachDimensionScores {
@@ -327,6 +378,9 @@ export interface SessionDebrief {
   realLifeHomework: string;
   notes?: PracticeNote[];
   unlockedDynamicBadges?: SessionAwardedDynamicBadge[];
+  difficultyBoost?: boolean;
+  difficultyCleared?: boolean;
+  achievementBonusPoints?: number;
   createdAt: string;
 }
 
@@ -346,6 +400,8 @@ export interface TrainingMetrics {
   gendersPracticed: UserGender[];
   twistsHandled: number;
   blindboxPlayed: number;
+  difficultyBoostClears?: number;
+  difficultyBoostBonusPoints?: number;
   unlockedAt: Record<string, string>;
   equippedTitleId: string | null;
 }

@@ -167,7 +167,7 @@ export function DebriefTrendChart({
       <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[#F1F5F9]">
         <div className="min-w-0">
           <h2 className="text-lg font-semibold text-[#111827]">
-            03. 各训练阶段沟通得分趋势
+            04. 各训练阶段沟通得分趋势
           </h2>
           <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-[#526071] font-mono-num">
             <span>已覆盖阶段 {stats.coveredStages}/5</span>

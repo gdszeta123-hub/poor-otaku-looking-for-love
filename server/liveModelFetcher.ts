@@ -19,6 +19,11 @@ const catalogCache = new Map<
 
 let openRouterRawCache: { expiresAt: number; models: OpenRouterModelRaw[] } | null = null;
 
+export function clearModelCatalogCache(): void {
+  catalogCache.clear();
+  openRouterRawCache = null;
+}
+
 const PROVIDER_BASE_URLS: Partial<Record<ModelCatalogTarget, string>> = {
   deepseek: 'https://api.deepseek.com/v1',
   openai: 'https://api.openai.com/v1',

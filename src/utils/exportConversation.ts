@@ -1,4 +1,5 @@
 import { getGoalLabelForGender } from '../data/presets';
+import { buildPrivacySafeProfile, sanitizeTextForPrivacy } from './privacyGuard';
 import type {
   ChatMessage,
   CoachDimensionScores,
@@ -19,6 +20,7 @@ export interface ConversationExportParams {
   activeScript: ScenarioScript | null;
   scenarioTag: string | null;
   includeCoachNotes?: boolean;
+  anonymize?: boolean;
   practiceNotes?: PracticeNote[];
 }
 
@@ -109,22 +111,25 @@ export function buildConversationMarkdown(params: ConversationExportParams): str
     activeScript,
     scenarioTag,
     includeCoachNotes = true,
+    anonymize = false,
     practiceNotes = [],
   } = params;
 
+  const safeProfile = buildPrivacySafeProfile(userProfile, anonymize);
   const exportedAt = formatReadableTime();
   const userTurnCount = messages.filter((m) => m.role === 'user').length;
-  const userName = userProfile.nickname?.trim() || '我';
+  const userName = anonymize ? '我' : safeProfile.nickname?.trim() || '我';
+  const cityDisplay = anonymize ? '城市已匿名' : safeProfile.city || '未填城市';
   const dimStats = computeAverageDimensions(messages);
 
   const lines: string[] = [
     `# 同频演练室 · 对话演练复盘记录`,
     '',
-    `> 导出时间：${exportedAt} · 演练模式：${activeScript ? `情景剧本「${activeScript.title}」` : scenarioTag || '自由演练'}`,
+    `> 导出时间：${exportedAt} · 演练模式：${activeScript ? `情景剧本「${activeScript.title}」` : scenarioTag || '自由演练'}${anonymize ? ' · 已匿名脱敏' : ''}`,
     '',
     '## 一、演练档案与当前进度',
     '',
-    `- **学员信息**：${userName}（${userProfile.gender === 'female' ? '女 · 女生版' : '男 · 男生版'} · ${userProfile.city || '未填城市'} · ${userProfile.mbti || 'MBTI 未填'} · 目标：${getGoalLabelForGender(userProfile.relationshipGoal, userProfile.gender)}）`,
+    `- **学员信息**：${anonymize ? '匿名学员' : userName}（${safeProfile.gender === 'female' ? '女 · 女生版' : '男 · 男生版'} · ${cityDisplay} · ${safeProfile.mbti || 'MBTI 未填'} · 目标：${getGoalLabelForGender(safeProfile.relationshipGoal, safeProfile.gender)}）`,
     `- **演练对象**：${persona.name}（${persona.age}岁 · ${persona.occupation} · ${persona.mbti} · 难度：${persona.difficulty}）`,
     `- **对方常玩游戏**：${persona.favoriteGames.length > 0 ? persona.favoriteGames.join(' / ') : '未填写'}`,
     `- **训练阶段**：0${stage.order}. ${stage.name}`,
@@ -261,7 +266,8 @@ export function buildConversationMarkdown(params: ConversationExportParams): str
     lines.push('');
   }
 
-  return lines.join('\n').trimEnd() + '\n';
+  const output = lines.join('\n').trimEnd() + '\n';
+  return anonymize ? sanitizeTextForPrivacy(output) : output;
 }
 
 export function buildConversationPlainText(params: ConversationExportParams): string {
@@ -275,21 +281,24 @@ export function buildConversationPlainText(params: ConversationExportParams): st
     activeScript,
     scenarioTag,
     includeCoachNotes = true,
+    anonymize = false,
     practiceNotes = [],
   } = params;
 
+  const safeProfile = buildPrivacySafeProfile(userProfile, anonymize);
   const exportedAt = formatReadableTime();
   const userTurnCount = messages.filter((m) => m.role === 'user').length;
-  const userName = userProfile.nickname?.trim() || '我';
+  const userName = anonymize ? '我' : safeProfile.nickname?.trim() || '我';
+  const cityDisplay = anonymize ? '城市已匿名' : safeProfile.city || '未填城市';
   const dimStats = computeAverageDimensions(messages);
 
   const lines: string[] = [
     '============================================================',
     '同频演练室 · 对话演练复盘记录',
     '============================================================',
-    `导出时间：${exportedAt}`,
+    `导出时间：${exportedAt}${anonymize ? '（已匿名脱敏）' : ''}`,
     `演练模式：${activeScript ? `情景剧本「${activeScript.title}」` : scenarioTag || '自由演练'}`,
-    `学员信息：${userName}（${userProfile.gender === 'female' ? '女 · 女生版' : '男 · 男生版'} · ${userProfile.city || '未填城市'} · ${userProfile.mbti || 'MBTI 未填'} · 目标：${getGoalLabelForGender(userProfile.relationshipGoal, userProfile.gender)}）`,
+    `学员信息：${anonymize ? '匿名学员' : userName}（${safeProfile.gender === 'female' ? '女 · 女生版' : '男 · 男生版'} · ${cityDisplay} · ${safeProfile.mbti || 'MBTI 未填'} · 目标：${getGoalLabelForGender(safeProfile.relationshipGoal, safeProfile.gender)}）`,
     `演练对象：${persona.name}（${persona.age}岁 · ${persona.occupation} · ${persona.mbti} · 难度：${persona.difficulty}）`,
     `常玩游戏：${persona.favoriteGames.length > 0 ? persona.favoriteGames.join(' / ') : '未填写'}`,
     `训练阶段：0${stage.order}. ${stage.name}`,
@@ -406,7 +415,8 @@ export function buildConversationPlainText(params: ConversationExportParams): st
     lines.push('');
   }
 
-  return lines.join('\n').trimEnd() + '\n';
+  const output = lines.join('\n').trimEnd() + '\n';
+  return anonymize ? sanitizeTextForPrivacy(output) : output;
 }
 
 export function exportConversationAsMarkdown(params: ConversationExportParams): string {

@@ -10,6 +10,7 @@ import {
   generateRandomScenario,
   generateReplyAssist,
   generateSessionDebrief,
+  generateSmartIcebreakers,
   getAvailableEngines,
   getCompatProviderPresets,
   getRuntimeApiConfig,
@@ -17,14 +18,34 @@ import {
   learnLiveWebIntel,
   resetRuntimeApiConfig,
   runSimulationTurn,
+  syncHobbyKnowledgeLive,
   testEngineConnection,
   triggerRandomEvent,
   updateRuntimeApiConfig,
 } from './server/geminiService.ts';
-import { fetchLatestModelsCatalog } from './server/liveModelFetcher.ts';
-import type { ApiEngineId, ModelCatalogTarget, ToneStyleId } from './src/types/training.ts';
+import { clearLiveFactCache, getKnowledgeBaseCatalog } from './server/hobbyFactBase.ts';
+import { clearModelCatalogCache, fetchLatestModelsCatalog } from './server/liveModelFetcher.ts';
+import type {
+  ApiEngineId,
+  HobbyKnowledgeEntry,
+  ModelCatalogTarget,
+  ToneStyleId,
+} from './src/types/training.ts';
+
+function logSafeServerError(routeLabel: string, err: unknown): void {
+  const raw = err instanceof Error ? err.message : String(err ?? 'Unknown error');
+  const redacted = raw
+    .replace(/AIza[0-9A-Za-z_-]{20,}/g, '[REDACTED_KEY]')
+    .replace(/sk-[0-9A-Za-z_-]{12,}/g, '[REDACTED_KEY]')
+    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[REDACTED_EMAIL]')
+    .replace(/(?<!\d)1[3-9]\d{9}(?!\d)/g, '[REDACTED_PHONE]')
+    .replace(/\b[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx]\b/g, '[REDACTED_ID]')
+    .slice(0, 220);
+  console.error(`${routeLabel} ${redacted}`);
+}
 
 const PORT = Number(process.env.PORT) || 3000;
+const HOST = (process.env.HOST || '0.0.0.0').trim() || '0.0.0.0';
 
 const VALID_ENGINES: ApiEngineId[] = [
   'auto',
@@ -88,6 +109,27 @@ function extractErrorMessage(err: unknown): { status: number; message: string; c
       code: 'RATE_LIMITED',
       message:
         '当前模型通道已达配额上限（429），请在上方 API 通道栏切换至其他可用通道，或在启动配置中更换有效密钥。',
+    };
+  }
+  if (
+    raw.includes('TIMEOUT:') ||
+    raw.includes('DEADLINE_EXCEEDED') ||
+    raw.includes('AbortError') ||
+    raw.toLowerCase().includes('timed out')
+  ) {
+    return {
+      status: 504,
+      code: 'MODEL_TIMEOUT',
+      message:
+        '模型生成超时，请点击重试，或点击「切换备用通道」改用 Gemini 3.1 极速 / DeepSeek 通道。',
+    };
+  }
+  if (raw.toLowerCase().includes('<!doctype') || raw.includes("Unexpected token '<'")) {
+    return {
+      status: 502,
+      code: 'UPSTREAM_HTML_RESPONSE',
+      message:
+        '上游模型网关暂时返回了异常页面，请稍后重试或切换至备用通道。',
     };
   }
   return {
@@ -158,11 +200,16 @@ async function startServer() {
     });
   });
 
-  // 0d. Live server-side connection test for a configured engine channel
+  // 0d. Live server-side connection test for a configured or unsaved draft engine channel
   app.post('/api/engine/test', async (req, res) => {
     try {
       const engineId = sanitizeEngine(req.body?.engineId);
-      const result = await testEngineConnection(engineId);
+      const rawDraft = req.body?.draftConfig;
+      const draftConfig =
+        rawDraft && typeof rawDraft === 'object' && !Array.isArray(rawDraft)
+          ? rawDraft
+          : undefined;
+      const result = await testEngineConnection(engineId, draftConfig);
       res.json(result);
     } catch (err) {
       const e = extractErrorMessage(err);
@@ -227,7 +274,7 @@ async function startServer() {
   // 3. Personalized User Background Diagnosis & Roadmap
   app.post('/api/profile/diagnose', async (req, res) => {
     try {
-      const { profile, intelItems, apiEngine } = req.body ?? {};
+      const { profile, intelItems, apiEngine, customHobbyKnowledge } = req.body ?? {};
       if (!profile || typeof profile !== 'object') {
         res.status(400).json({ error: '缺少有效的用户背景档案数据。' });
         return;
@@ -235,11 +282,14 @@ async function startServer() {
       const result = await diagnoseUserProfile(
         profile,
         Array.isArray(intelItems) ? intelItems : [],
-        sanitizeEngine(apiEngine)
+        sanitizeEngine(apiEngine),
+        Array.isArray(customHobbyKnowledge)
+          ? (customHobbyKnowledge as HobbyKnowledgeEntry[]).slice(0, 40)
+          : undefined
       );
       res.json(result);
     } catch (err) {
-      console.error('[POST /api/profile/diagnose]', err);
+      logSafeServerError('[POST /api/profile/diagnose]', err);
       const e = extractErrorMessage(err);
       res.status(e.status).json({ error: e.message, code: e.code });
     }
@@ -263,6 +313,8 @@ async function startServer() {
         activeTwist,
         activeScript,
         toneStyle,
+        difficultyBoost,
+        customHobbyKnowledge,
       } = req.body ?? {};
 
       if (!userProfile || !persona || !userMessage || typeof userMessage !== 'string') {
@@ -285,11 +337,15 @@ async function startServer() {
         activeTwist: activeTwist || null,
         activeScript: activeScript || null,
         toneStyle: sanitizeToneStyle(toneStyle),
+        difficultyBoost: Boolean(difficultyBoost),
+        customHobbyKnowledge: Array.isArray(customHobbyKnowledge)
+          ? (customHobbyKnowledge as HobbyKnowledgeEntry[]).slice(0, 40)
+          : undefined,
       });
 
       res.json(result);
     } catch (err) {
-      console.error('[POST /api/chat/turn]', err);
+      logSafeServerError('[POST /api/chat/turn]', err);
       const e = extractErrorMessage(err);
       res.status(e.status).json({ error: e.message, code: e.code });
     }
@@ -308,6 +364,7 @@ async function startServer() {
         previousOpening,
         intelItems,
         apiEngine,
+        customHobbyKnowledge,
       } = req.body ?? {};
       if (!userProfile) {
         res.status(400).json({ error: '缺少用户背景档案信息。' });
@@ -324,10 +381,13 @@ async function startServer() {
           typeof previousOpening === 'string' ? previousOpening.slice(0, 300) : undefined,
         intelItems: Array.isArray(intelItems) ? intelItems : [],
         apiEngine: sanitizeEngine(apiEngine),
+        customHobbyKnowledge: Array.isArray(customHobbyKnowledge)
+          ? (customHobbyKnowledge as HobbyKnowledgeEntry[]).slice(0, 40)
+          : undefined,
       });
       res.json(result);
     } catch (err) {
-      console.error('[POST /api/chat/random-scenario]', err);
+      logSafeServerError('[POST /api/chat/random-scenario]', err);
       const e = extractErrorMessage(err);
       res.status(e.status).json({ error: e.message, code: e.code });
     }
@@ -336,8 +396,16 @@ async function startServer() {
   // 4c. Random Mid-Conversation Surprise Twist / Event Card
   app.post('/api/chat/random-event', async (req, res) => {
     try {
-      const { userProfile, persona, stageId, stageName, history, usedTwistTitles, apiEngine } =
-        req.body ?? {};
+      const {
+        userProfile,
+        persona,
+        stageId,
+        stageName,
+        history,
+        usedTwistTitles,
+        apiEngine,
+        customHobbyKnowledge,
+      } = req.body ?? {};
       if (!userProfile || !persona) {
         res.status(400).json({ error: '缺少角色或档案信息。' });
         return;
@@ -350,10 +418,13 @@ async function startServer() {
         history: Array.isArray(history) ? history : [],
         usedTwistTitles: Array.isArray(usedTwistTitles) ? usedTwistTitles : [],
         apiEngine: sanitizeEngine(apiEngine),
+        customHobbyKnowledge: Array.isArray(customHobbyKnowledge)
+          ? (customHobbyKnowledge as HobbyKnowledgeEntry[]).slice(0, 40)
+          : undefined,
       });
       res.json(result);
     } catch (err) {
-      console.error('[POST /api/chat/random-event]', err);
+      logSafeServerError('[POST /api/chat/random-event]', err);
       const e = extractErrorMessage(err);
       res.status(e.status).json({ error: e.message, code: e.code });
     }
@@ -372,6 +443,8 @@ async function startServer() {
         intelItems,
         apiEngine,
         toneStyle,
+        difficultyBoost,
+        customHobbyKnowledge,
       } = req.body ?? {};
       if (!userProfile || !persona) {
         res.status(400).json({ error: '缺少用户档案或模拟对象信息。' });
@@ -387,10 +460,63 @@ async function startServer() {
         intelItems: Array.isArray(intelItems) ? intelItems : [],
         apiEngine: sanitizeEngine(apiEngine),
         toneStyle: sanitizeToneStyle(toneStyle),
+        difficultyBoost: Boolean(difficultyBoost),
+        customHobbyKnowledge: Array.isArray(customHobbyKnowledge)
+          ? (customHobbyKnowledge as HobbyKnowledgeEntry[]).slice(0, 40)
+          : undefined,
       });
       res.json(result);
     } catch (err) {
-      console.error('[POST /api/chat/assist]', err);
+      logSafeServerError('[POST /api/chat/assist]', err);
+      const e = extractErrorMessage(err);
+      res.status(e.status).json({ error: e.message, code: e.code });
+    }
+  });
+
+  // 5b. Cold-Start Smart Icebreaker Recommendations (基于情报库 + Persona 游戏爱好)
+  app.post('/api/chat/icebreakers', async (req, res) => {
+    try {
+      const {
+        userProfile,
+        persona,
+        stageId,
+        stageName,
+        openingContext,
+        openingMessage,
+        activeScript,
+        intelItems,
+        apiEngine,
+        toneStyle,
+        previousOpeners,
+        difficultyBoost,
+        customHobbyKnowledge,
+      } = req.body ?? {};
+      if (!userProfile || !persona) {
+        res.status(400).json({ error: '缺少用户档案或模拟对象信息。' });
+        return;
+      }
+      const result = await generateSmartIcebreakers({
+        userProfile,
+        persona,
+        stageId: stageId || 'icebreaker',
+        stageName: stageName || '阶段一：同好破冰',
+        openingContext: typeof openingContext === 'string' ? openingContext.slice(0, 400) : undefined,
+        openingMessage: typeof openingMessage === 'string' ? openingMessage.slice(0, 400) : undefined,
+        activeScript: activeScript && typeof activeScript === 'object' ? activeScript : null,
+        intelItems: Array.isArray(intelItems) ? intelItems : [],
+        apiEngine: sanitizeEngine(apiEngine),
+        toneStyle: sanitizeToneStyle(toneStyle),
+        previousOpeners: Array.isArray(previousOpeners)
+          ? previousOpeners.filter((s): s is string => typeof s === 'string').slice(0, 6)
+          : undefined,
+        difficultyBoost: Boolean(difficultyBoost),
+        customHobbyKnowledge: Array.isArray(customHobbyKnowledge)
+          ? (customHobbyKnowledge as HobbyKnowledgeEntry[]).slice(0, 40)
+          : undefined,
+      });
+      res.json(result);
+    } catch (err) {
+      logSafeServerError('[POST /api/chat/icebreakers]', err);
       const e = extractErrorMessage(err);
       res.status(e.status).json({ error: e.message, code: e.code });
     }
@@ -408,6 +534,7 @@ async function startServer() {
         history,
         notes,
         apiEngine,
+        difficultyBoost,
       } = req.body ?? {};
       if (!userProfile || !persona || !Array.isArray(history)) {
         res.status(400).json({ error: '缺少复盘所需的对话上下文。' });
@@ -430,10 +557,11 @@ async function startServer() {
         history,
         notes: safeNotes,
         apiEngine: sanitizeEngine(apiEngine),
+        difficultyBoost: Boolean(difficultyBoost),
       });
       res.json(result);
     } catch (err) {
-      console.error('[POST /api/chat/debrief]', err);
+      logSafeServerError('[POST /api/chat/debrief]', err);
       const e = extractErrorMessage(err);
       res.status(e.status).json({ error: e.message, code: e.code });
     }
@@ -455,10 +583,76 @@ async function startServer() {
       });
       res.json(result);
     } catch (err) {
-      console.error('[POST /api/intel/learn]', err);
+      logSafeServerError('[POST /api/intel/learn]', err);
       const e = extractErrorMessage(err);
       res.status(e.status).json({ error: e.message, code: e.code });
     }
+  });
+
+  // 7b. Built-in & Live-Synced Game/Hobby Knowledge Base Catalog
+  app.get('/api/hobby-kb/catalog', (_req, res) => {
+    try {
+      res.json(getKnowledgeBaseCatalog());
+    } catch (err) {
+      const e = extractErrorMessage(err);
+      res.status(e.status).json({ error: e.message, code: e.code });
+    }
+  });
+
+  // 7c. Mandatory Live Web Sync for Newly Added Custom Games & Hobbies (Grounds concepts & player slang)
+  app.post('/api/hobby-kb/sync', async (req, res) => {
+    try {
+      const { topics, apiEngine, forceRefresh } = req.body ?? {};
+      if (!Array.isArray(topics) || topics.length === 0) {
+        res.status(400).json({ error: '请提供需要联网核验的游戏或兴趣列表。' });
+        return;
+      }
+      const sanitizedTopics = topics
+        .filter(
+          (item): item is { name: string; category?: 'game' | 'hobby' } =>
+            Boolean(item && typeof item.name === 'string' && item.name.trim().length >= 2)
+        )
+        .slice(0, 8)
+        .map((item) => ({
+          name: item.name.trim().slice(0, 36),
+          category: (item.category === 'hobby' ? 'hobby' : 'game') as 'game' | 'hobby',
+        }));
+
+      if (sanitizedTopics.length === 0) {
+        res.status(400).json({ error: '未检测到有效的游戏或兴趣名称（至少 2 个字符）。' });
+        return;
+      }
+
+      const result = await syncHobbyKnowledgeLive({
+        topics: sanitizedTopics,
+        apiEngine: sanitizeEngine(apiEngine),
+        forceRefresh: Boolean(forceRefresh),
+      });
+      res.json(result);
+    } catch (err) {
+      logSafeServerError('[POST /api/hobby-kb/sync]', err);
+      const e = extractErrorMessage(err);
+      res.status(e.status).json({ error: e.message, code: e.code });
+    }
+  });
+
+  // 8. Clear server-side ephemeral caches (hobby fact lookups & live model catalog)
+  app.post('/api/privacy/wipe-cache', (_req, res) => {
+    clearLiveFactCache();
+    clearModelCatalogCache();
+    res.json({
+      ok: true,
+      cleared: ['hobbyFactCache', 'modelCatalogCache'],
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  // Ensure unmatched /api/* routes always return JSON instead of falling through to SPA HTML
+  app.use('/api', (_req, res) => {
+    res.status(404).json({
+      error: 'API 接口未找到或服务正在更新，请刷新页面后重试。',
+      code: 'API_NOT_FOUND',
+    });
   });
 
   // Mount Vite middleware in development, or serve dist in production
@@ -521,7 +715,31 @@ export class ErrorOverlay extends HTMLElement {}
     });
   };
 
+  const mountDevSwKillSwitch = () => {
+    const killScript = `
+self.addEventListener('install', () => self.skipWaiting());
+self.addEventListener('activate', (event) => {
+  event.waitUntil((async () => {
+    try {
+      const keys = await caches.keys();
+      await Promise.all(keys.map((k) => caches.delete(k)));
+    } catch {}
+    await self.registration.unregister();
+    const clients = await self.clients.matchAll({ type: 'window' });
+    clients.forEach((client) => client.navigate(client.url));
+  })());
+});
+`;
+    app.get(['/dev-sw.js', '/sw.js'], (_req, res) => {
+      res
+        .setHeader('Cache-Control', 'no-store, no-cache, must-revalidate')
+        .type('application/javascript; charset=utf-8')
+        .send(killScript);
+    });
+  };
+
   if (!isProd) {
+    mountDevSwKillSwitch();
     mountNoHmrViteClientStub();
     const vite = await createViteServer({
       server: {
@@ -551,12 +769,16 @@ export class ErrorOverlay extends HTMLElement {}
     app.use(vite.middlewares);
   }
 
-  httpServer.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, HOST, () => {
     console.log('');
     console.log('======================================================');
     console.log(`  同频演练室已启动 (${isProd ? '生产模式' : '开发模式'})`);
     console.log(`  本地访问地址: http://localhost:${PORT}`);
-    console.log('  手机端请使用已部署的公网 HTTPS 地址一键安装为独立 PWA 应用');
+    if (HOST === '127.0.0.1') {
+      console.log('  隐私监听模式: 仅本机可访问 (127.0.0.1)，同局域网设备不可见');
+    } else {
+      console.log('  手机端推荐使用云端 HTTPS 地址通过 Safari「添加到主屏幕」安装为 PWA');
+    }
     console.log('======================================================');
     console.log('');
   });

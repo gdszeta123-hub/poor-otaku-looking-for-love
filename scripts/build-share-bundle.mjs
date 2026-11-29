@@ -30,6 +30,7 @@ const EXCLUDE_SEGMENTS = new Set([
   'release',
   '.git',
   '.aistudio',
+  '.node',
   'aistudio',
   '.DS_Store',
   'Thumbs.db',

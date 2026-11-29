@@ -24,6 +24,8 @@ import type {
   DynamicBadgeRecord,
   DynamicBadgeSessionSnapshot,
   EngineOptionInfo,
+  HobbyKnowledgeEntry,
+  HobbyKnowledgeSyncResult,
   Persona,
   ProfileDiagnosis,
   RuntimeApiConfig,
@@ -49,35 +51,60 @@ import { SkillPackLibrary } from './components/SkillPackLibrary';
 import { ApiConfigStudio } from './components/ApiConfigStudio';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { OfflineIndicator } from './components/PWAInstallButton';
+import { useViewportLayout } from './hooks/useViewportLayout';
+import {
+  CORE_PRIVACY_STORAGE_KEYS,
+  PRIVACY_MASK_STORAGE_KEY,
+  PRIVACY_WIPED_STORAGE_KEY,
+  buildPrivacySafeProfile,
+  createBlankUserProfile,
+  isUserProfileNonEmpty,
+  wipeAllBrowserPrivacyData,
+} from './utils/privacyGuard';
 
-const STORAGE_KEYS = {
-  profile: 'tongpin_user_profile_v1',
-  diagnosis: 'tongpin_profile_diagnosis_v1',
-  customPersonas: 'tongpin_custom_personas_v1',
-  hiddenPresetPersonas: 'tongpin_hidden_preset_personas_v1',
-  intel: 'tongpin_web_intel_v1',
-  debriefs: 'tongpin_session_debriefs_v1',
-  trainingMetrics: 'tongpin_training_metrics_v1',
-  dynamicBadges: 'tongpin_dynamic_badges_v1',
-  featuredDynamicBadge: 'tongpin_featured_dynamic_badge_v1',
-  pinnedSkills: 'tongpin_pinned_skills_v1',
-  autoLearn: 'tongpin_auto_learn_v1',
-  apiEngine: 'tongpin_api_engine_v1',
-};
+const STORAGE_KEYS = CORE_PRIVACY_STORAGE_KEYS;
 
 function readStorage<T>(key: string, fallback: T): T {
   try {
     const raw = localStorage.getItem(key);
     if (!raw) return fallback;
-    return JSON.parse(raw) as T;
+    const parsed = JSON.parse(raw) as T;
+    if (parsed === null || parsed === undefined) return fallback;
+    if (Array.isArray(fallback) && !Array.isArray(parsed)) return fallback;
+    return parsed;
   } catch {
     return fallback;
+  }
+}
+
+async function parseSafeJson<T>(res: Response, fallbackError: string): Promise<T & { error?: string }> {
+  const raw = await res.text();
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    throw new Error(fallbackError);
+  }
+  if (trimmed.startsWith('<')) {
+    throw new Error('接口暂时返回了非 JSON 页面（网关繁忙或服务重启中），请稍后重试。');
+  }
+  try {
+    return JSON.parse(trimmed) as T & { error?: string };
+  } catch {
+    throw new Error(fallbackError);
   }
 }
 
 export default function App() {
   const [activeView, setActiveView] = useState<AppView>('arena');
   const [userProfile, setUserProfile] = useState<UserProfile>(() => {
+    try {
+      const hasSavedProfile = Boolean(localStorage.getItem(STORAGE_KEYS.profile));
+      const wasExplicitlyWiped = localStorage.getItem(PRIVACY_WIPED_STORAGE_KEY) === '1';
+      if (!hasSavedProfile && wasExplicitlyWiped) {
+        return createBlankUserProfile('male');
+      }
+    } catch {
+      // Ignore storage access errors
+    }
     const saved = readStorage<Partial<UserProfile>>(STORAGE_KEYS.profile, DEFAULT_USER_PROFILE);
     const gender: UserGender = saved.gender === 'female' ? 'female' : 'male';
     const defaultProfile = getDefaultProfileForGender(gender);
@@ -93,6 +120,13 @@ export default function App() {
       nickname: migratedNickname ?? defaultProfile.nickname,
       gender,
     };
+  });
+  const [privacyMaskEnabled, setPrivacyMaskEnabled] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(PRIVACY_MASK_STORAGE_KEY) === 'true';
+    } catch {
+      return false;
+    }
   });
   const [diagnosis, setDiagnosis] = useState<ProfileDiagnosis | null>(() =>
     readStorage(STORAGE_KEYS.diagnosis, null)
@@ -125,6 +159,8 @@ export default function App() {
       scriptsPlayed: Array.isArray(saved.scriptsPlayed) ? saved.scriptsPlayed : [],
       personasPracticed: Array.isArray(saved.personasPracticed) ? saved.personasPracticed : [],
       hardModeMaxAffinity: saved.hardModeMaxAffinity ?? 0,
+      difficultyBoostClears: saved.difficultyBoostClears ?? 0,
+      difficultyBoostBonusPoints: saved.difficultyBoostBonusPoints ?? 0,
       gendersPracticed: Array.isArray(saved.gendersPracticed) ? saved.gendersPracticed : [],
       unlockedAt: saved.unlockedAt ?? {},
     };
@@ -134,6 +170,8 @@ export default function App() {
   );
   const dynamicBadgesRef = useRef<Record<string, DynamicBadgeRecord>>(dynamicBadges);
   dynamicBadgesRef.current = dynamicBadges;
+
+  const { viewportMode } = useViewportLayout();
 
   const [featuredDynamicBadgeId, setFeaturedDynamicBadgeId] = useState<DynamicBadgeId | null>(() =>
     readStorage<DynamicBadgeId | null>(STORAGE_KEYS.featuredDynamicBadge, null)
@@ -150,6 +188,12 @@ export default function App() {
   const [pinnedSkillPaths, setPinnedSkillPaths] = useState<string[]>(() =>
     readStorage(STORAGE_KEYS.pinnedSkills, [])
   );
+  const [builtInHobbyEntries, setBuiltInHobbyEntries] = useState<HobbyKnowledgeEntry[]>([]);
+  const [customHobbyKnowledge, setCustomHobbyKnowledge] = useState<HobbyKnowledgeEntry[]>(() =>
+    readStorage<HobbyKnowledgeEntry[]>(STORAGE_KEYS.hobbyKnowledge, [])
+  );
+  const [syncingHobbyTopics, setSyncingHobbyTopics] = useState<string[]>([]);
+  const [hobbySyncError, setHobbySyncError] = useState<string | null>(null);
   const [autoLearnEnabled, setAutoLearnEnabled] = useState<boolean>(() =>
     readStorage(STORAGE_KEYS.autoLearn, true)
   );
@@ -199,13 +243,19 @@ export default function App() {
 
   const initialAutoLearnTriggered = useRef(false);
 
-  const fetchEngineStatus = useCallback(async () => {
+  const fetchEngineStatus = useCallback(async (): Promise<EngineOptionInfo[]> => {
     setIsRefreshingEngineStatus(true);
     try {
       const res = await fetch('/api/engine/status');
-      const data = await res.json();
-      if (Array.isArray(data.engines)) {
-        setAvailableEngines(data.engines);
+      const data = await parseSafeJson<{
+        engines?: EngineOptionInfo[];
+        runtimeConfig?: RuntimeApiConfig;
+        secretStatus?: ServerSecretStatus;
+        providerPresets?: CompatProviderPreset[];
+      }>(res, '获取通道状态失败');
+      const nextEngines = Array.isArray(data.engines) ? (data.engines as EngineOptionInfo[]) : [];
+      if (nextEngines.length > 0) {
+        setAvailableEngines(nextEngines);
       }
       if (data.runtimeConfig) {
         setRuntimeApiConfig(data.runtimeConfig as RuntimeApiConfig);
@@ -216,8 +266,10 @@ export default function App() {
       if (Array.isArray(data.providerPresets)) {
         setCompatProviderPresets(data.providerPresets as CompatProviderPreset[]);
       }
+      return nextEngines;
     } catch {
       // Fallback list inside EngineSwitcherBar handles initial state cleanly
+      return [];
     } finally {
       setIsRefreshingEngineStatus(false);
     }
@@ -227,49 +279,104 @@ export default function App() {
     void fetchEngineStatus();
   }, [fetchEngineStatus]);
 
-  const handleSaveApiConfig = useCallback(async (nextConfig: RuntimeApiConfig) => {
+  useEffect(() => {
+    let active = true;
+    const loadCatalog = async () => {
+      try {
+        const res = await fetch('/api/hobby-kb/catalog');
+        if (!res.ok) return;
+        const data = await parseSafeJson<{
+          builtInEntries?: HobbyKnowledgeEntry[];
+        }>(res, '加载知识库目录失败');
+        if (active && Array.isArray(data.builtInEntries)) {
+          setBuiltInHobbyEntries(data.builtInEntries);
+        }
+      } catch {
+        // Non-blocking initial catalog fetch
+      }
+    };
+    void loadCatalog();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleSaveApiConfig = useCallback(async (nextConfig: RuntimeApiConfig): Promise<EngineOptionInfo[]> => {
     const res = await fetch('/api/engine/config', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(nextConfig),
     });
-    const data = await res.json();
+    const data = await parseSafeJson<{
+      runtimeConfig?: RuntimeApiConfig;
+      engines?: EngineOptionInfo[];
+      secretStatus?: ServerSecretStatus;
+    }>(res, '保存 API 配置失败');
     if (!res.ok) {
       throw new Error(data.error || '保存 API 配置失败');
     }
     if (data.runtimeConfig) {
       setRuntimeApiConfig(data.runtimeConfig as RuntimeApiConfig);
     }
-    if (Array.isArray(data.engines)) {
-      setAvailableEngines(data.engines as EngineOptionInfo[]);
+    const nextEngines = Array.isArray(data.engines) ? (data.engines as EngineOptionInfo[]) : [];
+    if (nextEngines.length > 0) {
+      setAvailableEngines(nextEngines);
     }
     if (data.secretStatus) {
       setServerSecretStatus(data.secretStatus as ServerSecretStatus);
     }
+    return nextEngines;
   }, []);
 
-  const handleResetApiConfig = useCallback(async () => {
+  const handleResetApiConfig = useCallback(async (): Promise<EngineOptionInfo[]> => {
     const res = await fetch('/api/engine/config/reset', {
       method: 'POST',
     });
-    const data = await res.json();
+    const data = await parseSafeJson<{
+      runtimeConfig?: RuntimeApiConfig;
+      engines?: EngineOptionInfo[];
+      secretStatus?: ServerSecretStatus;
+    }>(res, '重置 API 配置失败');
     if (!res.ok) {
       throw new Error(data.error || '重置 API 配置失败');
     }
     if (data.runtimeConfig) {
       setRuntimeApiConfig(data.runtimeConfig as RuntimeApiConfig);
     }
-    if (Array.isArray(data.engines)) {
-      setAvailableEngines(data.engines as EngineOptionInfo[]);
+    const nextEngines = Array.isArray(data.engines) ? (data.engines as EngineOptionInfo[]) : [];
+    if (nextEngines.length > 0) {
+      setAvailableEngines(nextEngines);
     }
     if (data.secretStatus) {
       setServerSecretStatus(data.secretStatus as ServerSecretStatus);
     }
+    return nextEngines;
   }, []);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.profile, JSON.stringify(userProfile));
+    try {
+      if (isUserProfileNonEmpty(userProfile)) {
+        localStorage.removeItem(PRIVACY_WIPED_STORAGE_KEY);
+        localStorage.setItem(STORAGE_KEYS.profile, JSON.stringify(userProfile));
+      } else {
+        localStorage.removeItem(STORAGE_KEYS.profile);
+      }
+    } catch {
+      // Ignore storage access errors
+    }
   }, [userProfile]);
+
+  useEffect(() => {
+    try {
+      if (privacyMaskEnabled) {
+        localStorage.setItem(PRIVACY_MASK_STORAGE_KEY, 'true');
+      } else {
+        localStorage.removeItem(PRIVACY_MASK_STORAGE_KEY);
+      }
+    } catch {
+      // Ignore storage access errors
+    }
+  }, [privacyMaskEnabled]);
 
   useEffect(() => {
     if (diagnosis) {
@@ -280,34 +387,68 @@ export default function App() {
   }, [diagnosis]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.customPersonas, JSON.stringify(customPersonas));
+    if (customPersonas.length > 0) {
+      localStorage.setItem(STORAGE_KEYS.customPersonas, JSON.stringify(customPersonas));
+    } else {
+      localStorage.removeItem(STORAGE_KEYS.customPersonas);
+    }
   }, [customPersonas]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.hiddenPresetPersonas, JSON.stringify(hiddenPresetIds));
+    if (hiddenPresetIds.length > 0) {
+      localStorage.setItem(STORAGE_KEYS.hiddenPresetPersonas, JSON.stringify(hiddenPresetIds));
+    } else {
+      localStorage.removeItem(STORAGE_KEYS.hiddenPresetPersonas);
+    }
   }, [hiddenPresetIds]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.intel, JSON.stringify(intelItems));
+    if (intelItems.length > 0) {
+      localStorage.setItem(STORAGE_KEYS.intel, JSON.stringify(intelItems));
+    } else {
+      localStorage.removeItem(STORAGE_KEYS.intel);
+    }
   }, [intelItems]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.debriefs, JSON.stringify(debriefs));
+    if (debriefs.length > 0) {
+      localStorage.setItem(STORAGE_KEYS.debriefs, JSON.stringify(debriefs));
+    } else {
+      localStorage.removeItem(STORAGE_KEYS.debriefs);
+    }
   }, [debriefs]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.trainingMetrics, JSON.stringify(trainingMetrics));
+    const hasMetricsData =
+      trainingMetrics.totalTurns > 0 ||
+      Object.keys(trainingMetrics.unlockedAt).length > 0 ||
+      Boolean(trainingMetrics.equippedTitleId) ||
+      (trainingMetrics.difficultyBoostClears ?? 0) > 0 ||
+      (trainingMetrics.difficultyBoostBonusPoints ?? 0) > 0;
+    if (hasMetricsData) {
+      localStorage.setItem(STORAGE_KEYS.trainingMetrics, JSON.stringify(trainingMetrics));
+    } else {
+      localStorage.removeItem(STORAGE_KEYS.trainingMetrics);
+    }
   }, [trainingMetrics]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.dynamicBadges, JSON.stringify(dynamicBadges));
+    if (Object.keys(dynamicBadges).length > 0) {
+      localStorage.setItem(STORAGE_KEYS.dynamicBadges, JSON.stringify(dynamicBadges));
+    } else {
+      localStorage.removeItem(STORAGE_KEYS.dynamicBadges);
+    }
   }, [dynamicBadges]);
 
   useEffect(() => {
-    localStorage.setItem(
-      STORAGE_KEYS.featuredDynamicBadge,
-      JSON.stringify(featuredDynamicBadgeId)
-    );
+    if (featuredDynamicBadgeId) {
+      localStorage.setItem(
+        STORAGE_KEYS.featuredDynamicBadge,
+        JSON.stringify(featuredDynamicBadgeId)
+      );
+    } else {
+      localStorage.removeItem(STORAGE_KEYS.featuredDynamicBadge);
+    }
   }, [featuredDynamicBadgeId]);
 
   const evaluatedAchievements = useMemo(
@@ -357,8 +498,20 @@ export default function App() {
   }, [newlyUnlockedBanner]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.pinnedSkills, JSON.stringify(pinnedSkillPaths));
+    if (pinnedSkillPaths.length > 0) {
+      localStorage.setItem(STORAGE_KEYS.pinnedSkills, JSON.stringify(pinnedSkillPaths));
+    } else {
+      localStorage.removeItem(STORAGE_KEYS.pinnedSkills);
+    }
   }, [pinnedSkillPaths]);
+
+  useEffect(() => {
+    if (customHobbyKnowledge.length > 0) {
+      localStorage.setItem(STORAGE_KEYS.hobbyKnowledge, JSON.stringify(customHobbyKnowledge));
+    } else {
+      localStorage.removeItem(STORAGE_KEYS.hobbyKnowledge);
+    }
+  }, [customHobbyKnowledge]);
 
   useEffect(() => {
     localStorage.setItem(STORAGE_KEYS.autoLearn, JSON.stringify(autoLearnEnabled));
@@ -395,23 +548,29 @@ export default function App() {
           body: JSON.stringify({
             query,
             category,
-            userProfile,
+            userProfile: buildPrivacySafeProfile(userProfile, privacyMaskEnabled),
             apiEngine: overrideEngine ?? apiEngine,
           }),
         });
-        const data = await res.json();
+        const data = await parseSafeJson<{
+          intelItem?: WebIntelItem;
+          usedModel?: string;
+          fallbackTriggered?: boolean;
+        }>(res, '联网学习请求失败');
         if (!res.ok) {
           throw new Error(data.error || '联网学习请求失败');
         }
         handleEngineResponse(data.usedModel, data.fallbackTriggered);
-        setIntelItems((prev) => [data.intelItem as WebIntelItem, ...prev].slice(0, 20));
+        if (data.intelItem) {
+          setIntelItems((prev) => [data.intelItem as WebIntelItem, ...prev].slice(0, 20));
+        }
       } catch (err) {
         setLearningError(err instanceof Error ? err.message : '联网检索异常，请稍后重试');
       } finally {
         setIsLearningIntel(false);
       }
     },
-    [userProfile, apiEngine, handleEngineResponse]
+    [userProfile, privacyMaskEnabled, apiEngine, handleEngineResponse]
   );
 
   // Automatic real-time web-connected learning on first boot (if empty) & periodically every 15 minutes
@@ -434,6 +593,66 @@ export default function App() {
     return () => window.clearInterval(intervalId);
   }, [autoLearnEnabled, intelItems.length, userProfile.gender, handleLearnTopic]);
 
+  const handleSyncCustomHobbies = useCallback(
+    async (
+      topics: Array<{ name: string; category: 'game' | 'hobby' }>,
+      forceRefresh = false
+    ) => {
+      const cleaned = topics
+        .map((t) => ({ name: t.name.trim(), category: t.category }))
+        .filter((t) => t.name.length >= 2);
+      if (cleaned.length === 0) return;
+
+      const names = cleaned.map((t) => t.name);
+      setSyncingHobbyTopics((prev) => Array.from(new Set([...prev, ...names])));
+      setHobbySyncError(null);
+      try {
+        const res = await fetch('/api/hobby-kb/sync', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            topics: cleaned,
+            apiEngine,
+            forceRefresh,
+          }),
+        });
+        const data = await parseSafeJson<HobbyKnowledgeSyncResult>(
+          res,
+          '联网核验游戏与兴趣知识库失败'
+        );
+        if (!res.ok) {
+          throw new Error(data.error || '联网核验游戏与兴趣知识库失败');
+        }
+        handleEngineResponse(data.usedModel, data.fallbackTriggered);
+        const syncedEntries = Array.isArray(data.entries)
+          ? data.entries.filter((e) => e.source === 'web_synced')
+          : [];
+        if (syncedEntries.length > 0) {
+          setCustomHobbyKnowledge((prev) => {
+            const map = new Map<string, HobbyKnowledgeEntry>();
+            for (const item of prev) {
+              map.set(item.canonicalName.toLowerCase(), item);
+            }
+            for (const item of syncedEntries) {
+              map.set(item.canonicalName.toLowerCase(), item);
+            }
+            return Array.from(map.values()).slice(-40);
+          });
+        }
+        if (Array.isArray(data.failedTopics) && data.failedTopics.length > 0) {
+          setHobbySyncError(
+            `「${data.failedTopics.join('、')}」暂时联网核验失败，可稍后点击重新联网核验。`
+          );
+        }
+      } catch (err) {
+        setHobbySyncError(err instanceof Error ? err.message : '联网更新知识库失败，请稍后重试');
+      } finally {
+        setSyncingHobbyTopics((prev) => prev.filter((n) => !names.includes(n)));
+      }
+    },
+    [apiEngine, handleEngineResponse]
+  );
+
   const handleRunDiagnosis = async (profileToUse: UserProfile) => {
     setIsDiagnosing(true);
     setDiagnoseError(null);
@@ -442,15 +661,22 @@ export default function App() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          profile: profileToUse,
+          profile: buildPrivacySafeProfile(profileToUse, privacyMaskEnabled),
           intelItems,
           apiEngine,
+          customHobbyKnowledge,
         }),
       });
-      const data = await res.json();
+      const data = await parseSafeJson<{
+        diagnosis?: ProfileDiagnosis;
+        usedModel?: string;
+        fallbackTriggered?: boolean;
+      }>(res, '生成专属诊断失败');
       if (!res.ok) throw new Error(data.error || '生成专属诊断失败');
       handleEngineResponse(data.usedModel, data.fallbackTriggered);
-      setDiagnosis(data.diagnosis as ProfileDiagnosis);
+      if (data.diagnosis) {
+        setDiagnosis(data.diagnosis as ProfileDiagnosis);
+      }
     } catch (err) {
       setDiagnoseError(err instanceof Error ? err.message : '诊断服务异常');
     } finally {
@@ -581,6 +807,7 @@ export default function App() {
       handledTwist: boolean;
       scriptId: string | null;
       isBlindboxPersona: boolean;
+      difficultyBoost?: boolean;
     }) => {
       setTrainingMetrics((prev) => {
         const isPositive = payload.reciprocitySignal === '积极互惠';
@@ -634,7 +861,7 @@ export default function App() {
             ? prevPersonas
             : [...prevPersonas, payload.personaId],
           hardModeMaxAffinity:
-            payload.personaDifficulty === '高门槛慢热'
+            payload.personaDifficulty === '高门槛慢热' || payload.difficultyBoost
               ? Math.max(prev.hardModeMaxAffinity || 0, payload.newAffinity)
               : prev.hardModeMaxAffinity || 0,
           gendersPracticed: prevGenders.includes(payload.userGender)
@@ -652,6 +879,17 @@ export default function App() {
     setUserProfile(clearedProfile);
     setDiagnosis(null);
     setDiagnoseError(null);
+    try {
+      localStorage.removeItem(STORAGE_KEYS.profile);
+      localStorage.removeItem(STORAGE_KEYS.diagnosis);
+      localStorage.setItem(PRIVACY_WIPED_STORAGE_KEY, '1');
+    } catch {
+      // Ignore storage access errors
+    }
+  }, []);
+
+  const handleClearPinnedSkills = useCallback(() => {
+    setPinnedSkillPaths([]);
   }, []);
 
   const handleClearDiagnosis = useCallback(() => {
@@ -718,24 +956,8 @@ export default function App() {
     setNewlyUnlockedBanner(null);
   }, []);
 
-  const handleClearAllPrivacyData = useCallback(() => {
-    const blankProfile: UserProfile = {
-      gender: userProfile.gender,
-      nickname: '',
-      age: 0,
-      city: '',
-      occupation: '',
-      mbti: '暂不确定',
-      selfScore: 50,
-      favoriteGames: [],
-      otherHobbies: [],
-      gamingHoursPerWeek: '',
-      socialTraits: [],
-      painPoints: [],
-      idealPartnerTraits: '',
-      relationshipGoal: 'natural_chat',
-      additionalBackground: '',
-    };
+  const handleClearAllPrivacyData = useCallback(async () => {
+    const blankProfile = createBlankUserProfile(userProfile.gender);
     setUserProfile(blankProfile);
     setDiagnosis(null);
     setDiagnoseError(null);
@@ -749,21 +971,23 @@ export default function App() {
     setFeaturedDynamicBadgeId(null);
     setNewlyUnlockedBanner(null);
     setPinnedSkillPaths([]);
-    setResetSignal((n) => n + 1);
+    setCustomHobbyKnowledge([]);
+    setSyncingHobbyTopics([]);
+    setHobbySyncError(null);
     const presetsForGender = getPresetPersonasForUserGender(userProfile.gender);
     if (presetsForGender[0]) {
       setSelectedPersonaId(presetsForGender[0].id);
     }
-    try {
-      Object.values(STORAGE_KEYS).forEach((k) => {
-        if (k !== STORAGE_KEYS.apiEngine && k !== STORAGE_KEYS.autoLearn) {
-          localStorage.removeItem(k);
-        }
-      });
-    } catch {
-      // Ignore storage access errors
+    await wipeAllBrowserPrivacyData({ preserveEnginePreference: true });
+    if (privacyMaskEnabled) {
+      try {
+        localStorage.setItem(PRIVACY_MASK_STORAGE_KEY, 'true');
+      } catch {
+        // Ignore storage access errors
+      }
     }
-  }, [userProfile.gender]);
+    setResetSignal((n) => n + 1);
+  }, [userProfile.gender, privacyMaskEnabled]);
 
   const handleRestoreProfileSnapshot = useCallback(
     (restoredProfile: UserProfile, restoredDiagnosis: ProfileDiagnosis | null) => {
@@ -783,10 +1007,9 @@ export default function App() {
 
   return (
     <div
+      data-viewport={viewportMode}
       className={`flex flex-col bg-[#F7F8FA] text-[#111827] ${
-        activeView === 'arena'
-          ? 'h-[100dvh] overflow-hidden md:h-auto md:min-h-screen md:overflow-visible'
-          : 'min-h-[100dvh]'
+        activeView === 'arena' ? 'app-shell-arena' : 'min-h-[100dvh]'
       }`}
     >
       <TopBar
@@ -807,9 +1030,7 @@ export default function App() {
 
       <main
         className={`flex-1 ${
-          activeView === 'arena'
-            ? 'min-h-0 flex flex-col overflow-hidden pb-[calc(3.5rem+env(safe-area-inset-bottom,0px))] md:pb-0 md:block md:overflow-visible'
-            : 'pb-20 md:pb-0'
+          activeView === 'arena' ? 'app-main-arena' : 'pb-20 md:pb-0'
         }`}
       >
         {activeView === 'arena' && (
@@ -820,8 +1041,12 @@ export default function App() {
             selectedStageId={selectedStageId}
             intelItems={intelItems}
             pinnedSkillPaths={pinnedSkillPaths}
+            customHobbyKnowledge={customHobbyKnowledge}
             apiEngine={apiEngine}
+            viewportMode={viewportMode}
             hiddenPresetCount={hiddenPresetsForCurrentGenderCount}
+            privacyMaskEnabled={privacyMaskEnabled}
+            onSyncCustomHobbies={handleSyncCustomHobbies}
             onSwitchGender={handleSwitchGender}
             onSwitchToFastEngine={handleSwitchToFastEngine}
             onEngineResponse={handleEngineResponse}
@@ -831,7 +1056,21 @@ export default function App() {
             onDeletePersona={handleDeletePersona}
             onRestorePersona={handleRestorePersona}
             onRestoreAllPresets={handleRestoreAllPresets}
-            onSaveDebrief={(debrief) => setDebriefs((prev) => [debrief, ...prev])}
+            onSaveDebrief={(debrief) => {
+              setDebriefs((prev) => [debrief, ...prev]);
+              if (
+                debrief.difficultyBoost &&
+                debrief.difficultyCleared &&
+                (debrief.achievementBonusPoints ?? 0) > 0
+              ) {
+                setTrainingMetrics((prev) => ({
+                  ...prev,
+                  difficultyBoostClears: (prev.difficultyBoostClears ?? 0) + 1,
+                  difficultyBoostBonusPoints:
+                    (prev.difficultyBoostBonusPoints ?? 0) + (debrief.achievementBonusPoints ?? 0),
+                }));
+              }
+            }}
             onRecordTurnPerformance={handleRecordTurnPerformance}
             onEvaluateSessionDynamicBadges={handleEvaluateSessionDynamicBadges}
             onOpenDynamicBadges={handleOpenDynamicBadges}
@@ -847,7 +1086,15 @@ export default function App() {
             debriefs={debriefs}
             customPersonasCount={customPersonas.length}
             intelItemsCount={intelItems.length}
+            pinnedSkillsCount={pinnedSkillPaths.length}
             totalMetricsTurns={trainingMetrics.totalTurns}
+            privacyMaskEnabled={privacyMaskEnabled}
+            onTogglePrivacyMask={() => setPrivacyMaskEnabled((v) => !v)}
+            builtInHobbyEntries={builtInHobbyEntries}
+            customHobbyKnowledge={customHobbyKnowledge}
+            syncingHobbyTopics={syncingHobbyTopics}
+            hobbySyncError={hobbySyncError}
+            onSyncCustomHobbies={handleSyncCustomHobbies}
             isDiagnosing={isDiagnosing}
             diagnoseError={diagnoseError}
             onSwitchToFastEngine={handleSwitchToFastEngine}
@@ -859,6 +1106,7 @@ export default function App() {
             onRestoreDebriefs={handleRestoreDebriefs}
             onClearCustomPersonas={handleClearCustomPersonas}
             onClearIntel={handleClearIntel}
+            onClearPinnedSkills={handleClearPinnedSkills}
             onClearMetrics={handleClearMetrics}
             onClearAllPrivacyData={handleClearAllPrivacyData}
             onRestoreProfileSnapshot={handleRestoreProfileSnapshot}
@@ -887,6 +1135,7 @@ export default function App() {
           <WebIntelCenter
             intelItems={intelItems}
             userProfile={userProfile}
+            privacyMaskEnabled={privacyMaskEnabled}
             autoLearnEnabled={autoLearnEnabled}
             onToggleAutoLearn={() => setAutoLearnEnabled((v) => !v)}
             isLearning={isLearningIntel}
@@ -913,6 +1162,7 @@ export default function App() {
           <SkillPackLibrary
             pinnedSkillPaths={pinnedSkillPaths}
             onTogglePinSkill={handleTogglePinSkill}
+            onClearPinnedSkills={handleClearPinnedSkills}
           />
         )}
 
@@ -924,16 +1174,16 @@ export default function App() {
             secretStatus={serverSecretStatus}
             providerPresets={compatProviderPresets}
             isRefreshing={isRefreshingEngineStatus}
+            privacyMaskEnabled={privacyMaskEnabled}
+            onTogglePrivacyMask={() => setPrivacyMaskEnabled((v) => !v)}
             privacySummary={{
-              hasCustomProfile: Boolean(
-                userProfile.nickname.trim() ||
-                  userProfile.city.trim() ||
-                  userProfile.additionalBackground.trim()
-              ),
+              hasCustomProfile: isUserProfileNonEmpty(userProfile),
+              hasDiagnosis: Boolean(diagnosis),
               debriefsCount: debriefs.length,
               customPersonasCount: customPersonas.length,
               intelItemsCount: intelItems.length,
               dynamicBadgesCount: Object.keys(dynamicBadges).length,
+              pinnedSkillsCount: pinnedSkillPaths.length,
               totalTurns: trainingMetrics.totalTurns,
             }}
             onSelectEngine={setApiEngine}
@@ -986,9 +1236,14 @@ export default function App() {
           activeView === 'arena' ? 'hidden md:block' : 'hidden md:block'
         }`}
       >
-        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-5 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-[#64748B]">
-          <span>同频演练室 · 基础学习包源自开源仓库 shengjidaguai-china/goutoujunshi (MIT)</span>
-          <span>倡导真诚、平等、可退出与互惠的长期亲密关系</span>
+        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-5 space-y-1.5 text-xs text-[#64748B]">
+          <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 sm:gap-3">
+            <span>同频演练室 · 基础学习包源自开源仓库 shengjidaguai-china/goutoujunshi (MIT)</span>
+            <span>倡导真诚、平等、可退出与互惠的长期亲密关系</span>
+          </div>
+          <div className="text-left">
+            仅供个人学习和娱乐，请勿效仿！！ （by：高机动型黑铁球）
+          </div>
         </div>
       </footer>
 

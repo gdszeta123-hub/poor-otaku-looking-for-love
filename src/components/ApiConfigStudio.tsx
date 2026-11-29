@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   ArrowLeft,
@@ -10,8 +10,10 @@ import {
   RefreshCw,
   RotateCcw,
   Server,
+  ShieldCheck,
   SlidersHorizontal,
   Trash2,
+  X,
   XCircle,
 } from 'lucide-react';
 import type {
@@ -27,10 +29,12 @@ import type {
 
 export interface LocalPrivacySummary {
   hasCustomProfile: boolean;
+  hasDiagnosis: boolean;
   debriefsCount: number;
   customPersonasCount: number;
   intelItemsCount: number;
   dynamicBadgesCount: number;
+  pinnedSkillsCount: number;
   totalTurns: number;
 }
 
@@ -42,11 +46,13 @@ interface ApiConfigStudioProps {
   providerPresets: CompatProviderPreset[];
   isRefreshing: boolean;
   privacySummary: LocalPrivacySummary;
+  privacyMaskEnabled: boolean;
+  onTogglePrivacyMask: () => void;
   onSelectEngine: (engine: ApiEngineId) => void;
-  onRefreshStatus: () => Promise<void>;
-  onSaveConfig: (next: RuntimeApiConfig) => Promise<void>;
-  onResetConfig: () => Promise<void>;
-  onClearAllPrivacyData: () => void;
+  onRefreshStatus: () => Promise<EngineOptionInfo[] | void>;
+  onSaveConfig: (next: RuntimeApiConfig) => Promise<EngineOptionInfo[] | void>;
+  onResetConfig: () => Promise<EngineOptionInfo[] | void>;
+  onClearAllPrivacyData: () => Promise<void> | void;
   onBackToArena: () => void;
 }
 
@@ -114,6 +120,18 @@ function formatContextWindow(tokens?: number): string | null {
   return String(tokens);
 }
 
+async function parseApiJson<T>(res: Response, fallbackMessage: string): Promise<T> {
+  const raw = await res.text();
+  if (!raw || raw.trim().startsWith('<')) {
+    throw new Error(`${fallbackMessage}（接口返回异常响应 ${res.status}）`);
+  }
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    throw new Error(`${fallbackMessage}（响应 JSON 解析失败）`);
+  }
+}
+
 export function ApiConfigStudio({
   engines,
   selectedEngine,
@@ -122,6 +140,8 @@ export function ApiConfigStudio({
   providerPresets,
   isRefreshing,
   privacySummary,
+  privacyMaskEnabled,
+  onTogglePrivacyMask,
   onSelectEngine,
   onRefreshStatus,
   onSaveConfig,
@@ -130,16 +150,57 @@ export function ApiConfigStudio({
   onBackToArena,
 }: ApiConfigStudioProps) {
   const [draft, setDraft] = useState<RuntimeApiConfig>(runtimeConfig);
-  const [isSaving, setIsSaving] = useState(false);
+  const [savingMode, setSavingMode] = useState<'save' | 'launch' | null>(null);
   const [isResetting, setIsResetting] = useState(false);
+  const [isVerifyingAll, setIsVerifyingAll] = useState(false);
+  const [justSavedConfirmed, setJustSavedConfirmed] = useState(false);
   const [saveFeedback, setSaveFeedback] = useState<{
     type: 'success' | 'error';
     message: string;
   } | null>(null);
-  const [testingEngineId, setTestingEngineId] = useState<ApiEngineId | null>(null);
+  const [verifyingEngineIds, setVerifyingEngineIds] = useState<Partial<Record<ApiEngineId, boolean>>>(
+    {}
+  );
   const [testResults, setTestResults] = useState<Partial<Record<ApiEngineId, EngineTestResult>>>(
     {}
   );
+  const [isPingingCurrentDraft, setIsPingingCurrentDraft] = useState(false);
+  const [draftPingResult, setDraftPingResult] = useState<
+    (EngineTestResult & { targetPlatformLabel: string; targetModelLabel: string }) | null
+  >(null);
+  const [toast, setToast] = useState<{
+    id: number;
+    type: 'success' | 'warning' | 'error';
+    title: string;
+    detail: string;
+  } | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const saveConfirmTimerRef = useRef<number | null>(null);
+
+  const showToast = useCallback(
+    (type: 'success' | 'warning' | 'error', title: string, detail: string) => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+      setToast({ id: Date.now(), type, title, detail });
+      toastTimerRef.current = window.setTimeout(() => {
+        setToast(null);
+        toastTimerRef.current = null;
+      }, 4500);
+    },
+    []
+  );
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+      if (saveConfirmTimerRef.current !== null) {
+        window.clearTimeout(saveConfirmTimerRef.current);
+      }
+    };
+  }, []);
 
   // One-click on-demand model catalog state (never auto-fetches until user clicks)
   const deriveInitialPlatform = (cfg: RuntimeApiConfig): ModelCatalogTarget => {
@@ -199,7 +260,10 @@ export function ApiConfigStudio({
       try {
         const params = new URLSearchParams({ provider: target, refresh: '1' });
         const res = await fetch(`/api/engine/models?${params.toString()}`);
-        const data = (await res.json()) as LiveModelCatalogResult & { error?: string };
+        const data = await parseApiJson<LiveModelCatalogResult & { error?: string }>(
+          res,
+          '一键拉取最新模型失败'
+        );
         if (!res.ok) {
           throw new Error(data.error || '一键拉取最新模型失败');
         }
@@ -258,28 +322,338 @@ export function ApiConfigStudio({
     }
   };
 
+  const runSingleEngineTest = useCallback(
+    async (engineId: ApiEngineId): Promise<EngineTestResult> => {
+      setVerifyingEngineIds((prev) => ({ ...prev, [engineId]: true }));
+      try {
+        const res = await fetch('/api/engine/test', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ engineId }),
+        });
+        const data = await parseApiJson<EngineTestResult & { error?: string }>(
+          res,
+          '连通性测试请求失败'
+        );
+        const result: EngineTestResult = !res.ok
+          ? {
+              ok: false,
+              engineId,
+              latencyMs: 0,
+              message: data.error || '连通性测试请求失败',
+              testedAt: new Date().toISOString(),
+            }
+          : data;
+        setTestResults((prev) => ({
+          ...prev,
+          [engineId]: result,
+        }));
+        return result;
+      } catch (err) {
+        const result: EngineTestResult = {
+          ok: false,
+          engineId,
+          latencyMs: 0,
+          message: err instanceof Error ? err.message : '无法连接至后端检测接口',
+          testedAt: new Date().toISOString(),
+        };
+        setTestResults((prev) => ({
+          ...prev,
+          [engineId]: result,
+        }));
+        return result;
+      } finally {
+        setVerifyingEngineIds((prev) => {
+          const next = { ...prev };
+          delete next[engineId];
+          return next;
+        });
+      }
+    },
+    []
+  );
+
+  const handleTestEngine = async (engineId: ApiEngineId) => {
+    const engineLabel = engines.find((e) => e.id === engineId)?.label ?? engineId;
+    const result = await runSingleEngineTest(engineId);
+    if (result.ok) {
+      showToast(
+        'success',
+        'API 验证成功',
+        `${engineLabel} 连通正常 · 实时响应 ${result.latencyMs} ms`
+      );
+    } else {
+      showToast('error', `${engineLabel} 验证未通过`, result.message);
+    }
+  };
+
+  // Resolve the exact unsaved platform/engine/model currently selected in Section 02
+  const currentDraftTarget = useMemo(() => {
+    if (selectedPlatform === 'deepseek') {
+      const engineId: ApiEngineId =
+        draft.defaultEngine === 'deepseek-v4-pro' || draft.defaultEngine === 'auto'
+          ? draft.defaultEngine
+          : 'deepseek-flash';
+      const modelLabel =
+        engineId === 'deepseek-v4-pro'
+          ? draft.deepseekProModel
+          : engineId === 'auto'
+            ? '自动容灾路由'
+            : draft.deepseekFlashModel;
+      return {
+        engineId,
+        platformLabel: 'DeepSeek',
+        modelLabel,
+      };
+    }
+    if (selectedPlatform === 'gemini') {
+      const engineId: ApiEngineId =
+        draft.defaultEngine === 'gemini-3.1-flash-lite' || draft.defaultEngine === 'auto'
+          ? draft.defaultEngine
+          : 'gemini-4-hydrogen';
+      const modelLabel =
+        engineId === 'gemini-3.1-flash-lite'
+          ? 'gemini-3.1-flash-lite'
+          : engineId === 'auto'
+            ? '自动容灾路由'
+            : 'gemini-4-hydrogen';
+      return {
+        engineId,
+        platformLabel: 'Gemini',
+        modelLabel,
+      };
+    }
+    const compatLabel = selectedCompatPreset?.label ?? activePlatformMeta.name;
+    return {
+      engineId: 'openai-compat' as ApiEngineId,
+      platformLabel: compatLabel,
+      modelLabel: draft.compatModel.trim() || secretStatus?.openaiCompatEnvModel || '未填模型 ID',
+    };
+  }, [
+    activePlatformMeta.name,
+    draft.compatModel,
+    draft.defaultEngine,
+    draft.deepseekFlashModel,
+    draft.deepseekProModel,
+    secretStatus?.openaiCompatEnvModel,
+    selectedCompatPreset?.label,
+    selectedPlatform,
+  ]);
+
+  // Clear stale draft ping result whenever the user edits unsaved settings
+  useEffect(() => {
+    setDraftPingResult(null);
+  }, [
+    selectedPlatform,
+    draft.defaultEngine,
+    draft.deepseekFlashModel,
+    draft.deepseekProModel,
+    draft.compatProviderId,
+    draft.compatModel,
+    draft.requestTimeoutMs,
+  ]);
+
+  const handlePingCurrentDraft = async () => {
+    setIsPingingCurrentDraft(true);
+    setDraftPingResult(null);
+    const { engineId, platformLabel, modelLabel } = currentDraftTarget;
+    try {
+      const res = await fetch('/api/engine/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          engineId,
+          draftConfig: draft,
+        }),
+      });
+      const data = await parseApiJson<EngineTestResult & { error?: string }>(
+        res,
+        '当前 API Ping 测试失败'
+      );
+      const result: EngineTestResult = !res.ok
+        ? {
+            ok: false,
+            engineId,
+            latencyMs: 0,
+            keyValid: false,
+            modelReachable: false,
+            isDraftTest: true,
+            message: data.error || '当前 API Ping 测试失败',
+            testedAt: new Date().toISOString(),
+          }
+        : data;
+      setDraftPingResult({
+        ...result,
+        targetPlatformLabel: platformLabel,
+        targetModelLabel: result.usedModel || modelLabel,
+      });
+      if (result.ok) {
+        showToast(
+          'success',
+          '当前 API Ping 测试通过',
+          `${platformLabel}（${result.usedModel || modelLabel}）模型联通正常 · Key 有效 · ${result.latencyMs} ms`
+        );
+      } else {
+        showToast('error', `${platformLabel} Ping 测试未通过`, result.message);
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : '无法连接至后端检测接口';
+      setDraftPingResult({
+        ok: false,
+        engineId,
+        latencyMs: 0,
+        keyValid: false,
+        modelReachable: false,
+        isDraftTest: true,
+        message,
+        testedAt: new Date().toISOString(),
+        targetPlatformLabel: platformLabel,
+        targetModelLabel: modelLabel,
+      });
+      showToast('error', `${platformLabel} Ping 测试未通过`, message);
+    } finally {
+      setIsPingingCurrentDraft(false);
+    }
+  };
+
+  const verifyAllAvailableEngines = useCallback(
+    async (
+      latestEnginesOverride?: EngineOptionInfo[],
+      reason: 'save' | 'reset' | 'manual' = 'manual'
+    ) => {
+      setIsVerifyingAll(true);
+      try {
+        const refreshed = await onRefreshStatus();
+        const candidateEngines =
+          (Array.isArray(refreshed) && refreshed.length > 0
+            ? refreshed
+            : latestEnginesOverride && latestEnginesOverride.length > 0
+              ? latestEnginesOverride
+              : engines);
+
+        const targets = candidateEngines.filter((e) => e.available);
+        // Clear stale verification results for engines that are currently unavailable
+        setTestResults((prev) => {
+          const next: Partial<Record<ApiEngineId, EngineTestResult>> = {};
+          for (const eng of targets) {
+            if (prev[eng.id]) {
+              next[eng.id] = prev[eng.id];
+            }
+          }
+          return next;
+        });
+
+        if (targets.length === 0) {
+          if (reason === 'save') {
+            showToast(
+              'warning',
+              '配置已保存 · 暂无已接入通道',
+              '已刷新通道状态，当前尚未检测到已配置的可用 API 密钥。'
+            );
+          } else if (reason === 'manual') {
+            showToast('warning', '无可校验通道', '当前尚未检测到已接入密钥的模型通道。');
+          }
+          return { total: 0, passed: 0 };
+        }
+
+        const results = await Promise.all(targets.map((eng) => runSingleEngineTest(eng.id)));
+        const concreteTargets = targets.filter((t) => t.id !== 'auto');
+        const concreteResults = results.filter((_, idx) => targets[idx].id !== 'auto');
+        const displayTotal = concreteTargets.length > 0 ? concreteTargets.length : targets.length;
+        const displayPassed =
+          concreteTargets.length > 0
+            ? concreteResults.filter((r) => r.ok).length
+            : results.filter((r) => r.ok).length;
+
+        const prefix =
+          reason === 'save'
+            ? '配置已保存并完成实时校验'
+            : reason === 'reset'
+              ? '已恢复默认并完成实时校验'
+              : '全通道实时校验完成';
+
+        if (displayPassed === displayTotal) {
+          showToast(
+            'success',
+            prefix,
+            `全部 ${displayPassed} / ${displayTotal} 个可用引擎验证通过，可随时开始演练。`
+          );
+        } else if (displayPassed > 0) {
+          showToast(
+            'warning',
+            prefix,
+            `${displayPassed} / ${displayTotal} 个通道验证通过，其余通道请查看卡片提示。`
+          );
+        } else {
+          showToast(
+            'error',
+            `${prefix}（未通过）`,
+            `共检测 ${displayTotal} 个通道均未连通，请检查对应模型 ID 或 API 密钥状态。`
+          );
+        }
+        return { total: displayTotal, passed: displayPassed };
+      } finally {
+        setIsVerifyingAll(false);
+      }
+    },
+    [engines, onRefreshStatus, runSingleEngineTest, showToast]
+  );
+
   const handleSave = async (andLaunch: boolean = false) => {
-    setIsSaving(true);
+    setSavingMode(andLaunch ? 'launch' : 'save');
     setSaveFeedback(null);
     try {
-      await onSaveConfig(draft);
+      const updatedEngines = await onSaveConfig(draft);
       if (draft.defaultEngine !== selectedEngine) {
         onSelectEngine(draft.defaultEngine);
       }
+
       setSaveFeedback({
         type: 'success',
-        message: '通道与模型配置已生效。',
+        message: '通道与模型配置已保存，正在自动重新校验所有可用引擎状态...',
       });
+      const summary = await verifyAllAvailableEngines(
+        Array.isArray(updatedEngines) ? updatedEngines : undefined,
+        'save'
+      );
+
+      if (summary.total > 0 && summary.passed === 0) {
+        setSaveFeedback({
+          type: 'error',
+          message: `配置已保存，但全部 ${summary.total} 个可用通道实时校验均未通过，请查看上方卡片提示。`,
+        });
+        return;
+      }
+
+      setSaveFeedback({
+        type: 'success',
+        message:
+          summary.total > 0
+            ? `配置已生效，已完成所有引擎实时校验（${summary.passed}/${summary.total} 个可用通道验证通过）。`
+            : '通道与模型配置已生效，并已刷新所有引擎最新状态。',
+      });
+      setJustSavedConfirmed(true);
+      if (saveConfirmTimerRef.current !== null) {
+        window.clearTimeout(saveConfirmTimerRef.current);
+      }
+      saveConfirmTimerRef.current = window.setTimeout(() => {
+        setJustSavedConfirmed(false);
+        saveConfirmTimerRef.current = null;
+      }, 3600);
+
       if (andLaunch) {
+        await new Promise((resolve) => window.setTimeout(resolve, 650));
         onBackToArena();
       }
     } catch (err) {
+      const msg = err instanceof Error ? err.message : '保存配置失败，请检查模型名称格式。';
       setSaveFeedback({
         type: 'error',
-        message: err instanceof Error ? err.message : '保存配置失败，请检查模型名称格式。',
+        message: msg,
       });
+      showToast('error', '保存 API 配置失败', msg);
     } finally {
-      setIsSaving(false);
+      setSavingMode(null);
     }
   };
 
@@ -287,60 +661,27 @@ export function ApiConfigStudio({
     setIsResetting(true);
     setSaveFeedback(null);
     try {
-      await onResetConfig();
+      const resetEngines = await onResetConfig();
+      const summary = await verifyAllAvailableEngines(
+        Array.isArray(resetEngines) ? resetEngines : undefined,
+        'reset'
+      );
       setSaveFeedback({
         type: 'success',
-        message: '已恢复默认路由与容灾配置。',
+        message:
+          summary.total > 0
+            ? `已恢复默认路由与容灾配置，并重新校验 ${summary.passed}/${summary.total} 个可用通道。`
+            : '已恢复默认路由与容灾配置。',
       });
     } catch (err) {
+      const msg = err instanceof Error ? err.message : '重置配置失败，请重试。';
       setSaveFeedback({
         type: 'error',
-        message: err instanceof Error ? err.message : '重置配置失败，请重试。',
+        message: msg,
       });
+      showToast('error', '恢复默认配置失败', msg);
     } finally {
       setIsResetting(false);
-    }
-  };
-
-  const handleTestEngine = async (engineId: ApiEngineId) => {
-    setTestingEngineId(engineId);
-    try {
-      const res = await fetch('/api/engine/test', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ engineId }),
-      });
-      const data = (await res.json()) as EngineTestResult & { error?: string };
-      if (!res.ok) {
-        setTestResults((prev) => ({
-          ...prev,
-          [engineId]: {
-            ok: false,
-            engineId,
-            latencyMs: 0,
-            message: data.error || '连通性测试请求失败',
-            testedAt: new Date().toISOString(),
-          },
-        }));
-      } else {
-        setTestResults((prev) => ({
-          ...prev,
-          [engineId]: data,
-        }));
-      }
-    } catch (err) {
-      setTestResults((prev) => ({
-        ...prev,
-        [engineId]: {
-          ok: false,
-          engineId,
-          latencyMs: 0,
-          message: err instanceof Error ? err.message : '无法连接至后端检测接口',
-          testedAt: new Date().toISOString(),
-        },
-      }));
-    } finally {
-      setTestingEngineId(null);
     }
   };
 
@@ -385,11 +726,16 @@ export function ApiConfigStudio({
     }
   };
 
-  const handleConfirmPrivacyWipe = () => {
-    onClearAllPrivacyData();
+  const handleConfirmPrivacyWipe = async () => {
+    await onClearAllPrivacyData();
     setConfirmWipeOpen(false);
     setWipedNotice(true);
-    window.setTimeout(() => setWipedNotice(false), 3200);
+    showToast(
+      'success',
+      '已彻底清空本机隐私数据',
+      '个人档案、对话复盘、自定义对象、本地存储、会话缓存及服务端临时缓存已全部清除。'
+    );
+    window.setTimeout(() => setWipedNotice(false), 3800);
   };
 
   const activeAvailableCount = engines.filter((e) => e.available && e.id !== 'auto').length;
@@ -398,7 +744,12 @@ export function ApiConfigStudio({
     privacySummary.customPersonasCount +
     privacySummary.intelItemsCount +
     privacySummary.dynamicBadgesCount +
+    privacySummary.pinnedSkillsCount +
     privacySummary.totalTurns;
+  const hasAnyLocalPrivacyData =
+    totalLocalPrivacyRecords > 0 ||
+    privacySummary.hasCustomProfile ||
+    privacySummary.hasDiagnosis;
 
   return (
     <div className="max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-8 space-y-4 sm:space-y-6">
@@ -420,12 +771,14 @@ export function ApiConfigStudio({
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
           <button
             type="button"
-            onClick={() => void onRefreshStatus()}
-            disabled={isRefreshing}
+            onClick={() => void verifyAllAvailableEngines(undefined, 'manual')}
+            disabled={isRefreshing || isVerifyingAll}
             className="inline-flex items-center justify-center gap-1.5 px-3.5 min-h-[44px] sm:min-h-0 sm:py-2 text-xs font-medium text-[#344054] bg-white border border-[#D0D5DD] hover:border-[#2554C7] hover:text-[#2554C7] disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
-            刷新通道状态
+            <RefreshCw
+              className={`w-3.5 h-3.5 ${isRefreshing || isVerifyingAll ? 'animate-spin' : ''}`}
+            />
+            {isVerifyingAll ? '正在校验全部引擎...' : '刷新并校验全部通道'}
           </button>
           <button
             type="button"
@@ -439,15 +792,21 @@ export function ApiConfigStudio({
       </section>
 
       {/* Section 01: Live Channel Status & Connection Tester */}
-      <section className="bg-white border border-[#E4E7EC] rounded-xl p-6 space-y-4">
+      <section className="bg-white border border-[#E4E7EC] rounded-xl p-4 sm:p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-[#F1F5F9]">
           <div>
             <h2 className="text-base font-semibold text-[#111827] flex items-center gap-2">
               <Cpu className="w-4 h-4 text-[#2554C7]" />
-              01. 模型通道状态与一键测速
+              01. 模型通道状态与实时校验
+              {isVerifyingAll && (
+                <span className="inline-flex items-center gap-1 text-xs font-normal text-[#2554C7]">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  自动校验中...
+                </span>
+              )}
             </h2>
             <p className="mt-0.5 text-xs text-[#64748B]">
-              当前可用通道 {activeAvailableCount} 个 · 点击「测试连通性」立即检测实时延迟
+              当前可用通道 {activeAvailableCount} 个 · 保存配置后自动触发全部可用引擎实时连通性校验
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-mono-num text-[#475569]">
@@ -462,8 +821,9 @@ export function ApiConfigStudio({
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
           {engines.map((engine) => {
             const isSelected = selectedEngine === engine.id;
-            const isTesting = testingEngineId === engine.id;
+            const isTesting = Boolean(verifyingEngineIds[engine.id]);
             const testResult = testResults[engine.id];
+            const isVerifiedOk = Boolean(testResult?.ok);
 
             return (
               <article
@@ -471,7 +831,9 @@ export function ApiConfigStudio({
                 className={`rounded-xl border p-4 flex flex-col justify-between gap-3.5 transition-colors ${
                   isSelected
                     ? 'border-[#2554C7] bg-[#FBFDFF]'
-                    : 'border-[#E4E7EC] bg-white'
+                    : isVerifiedOk
+                      ? 'border-[#86EFAC] bg-[#FAFFFC]'
+                      : 'border-[#E4E7EC] bg-white'
                 }`}
               >
                 <div className="space-y-2">
@@ -484,13 +846,25 @@ export function ApiConfigStudio({
                         模型：{engine.modelName}
                       </p>
                     </div>
-                    <span
-                      className={`text-xs font-medium whitespace-nowrap shrink-0 ${
-                        engine.available ? 'text-[#15803D]' : 'text-[#94A3B8]'
-                      }`}
-                    >
-                      {engine.available ? '已就绪' : '未接入'}
-                    </span>
+                    {isTesting ? (
+                      <span className="inline-flex items-center gap-1 text-xs font-medium text-[#2554C7] whitespace-nowrap shrink-0">
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        校验中
+                      </span>
+                    ) : isVerifiedOk ? (
+                      <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#15803D] whitespace-nowrap shrink-0">
+                        <CheckCircle2 className="w-3.5 h-3.5 text-[#16A34A]" />
+                        验证通过
+                      </span>
+                    ) : (
+                      <span
+                        className={`text-xs font-medium whitespace-nowrap shrink-0 ${
+                          engine.available ? 'text-[#15803D]' : 'text-[#94A3B8]'
+                        }`}
+                      >
+                        {engine.available ? '已就绪' : '未接入'}
+                      </span>
+                    )}
                   </div>
 
                   <p className="text-xs text-[#526071] leading-relaxed">{engine.description}</p>
@@ -534,14 +908,20 @@ export function ApiConfigStudio({
                     type="button"
                     onClick={() => void handleTestEngine(engine.id)}
                     disabled={!engine.available || isTesting}
-                    className="inline-flex items-center justify-center gap-1.5 px-3 min-h-[40px] sm:min-h-0 sm:py-1.5 text-xs font-medium text-[#344054] bg-white border border-[#D0D5DD] hover:border-[#2554C7] hover:text-[#2554C7] disabled:opacity-45 disabled:cursor-not-allowed rounded-lg sm:rounded-md transition-colors whitespace-nowrap cursor-pointer"
+                    className={`inline-flex items-center justify-center gap-1.5 px-3 min-h-[40px] sm:min-h-0 sm:py-1.5 text-xs font-medium border disabled:opacity-45 disabled:cursor-not-allowed rounded-lg sm:rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                      isVerifiedOk && !isTesting
+                        ? 'text-[#15803D] bg-[#F0FDF4] border-[#86EFAC] hover:bg-[#DCFCE7]'
+                        : 'text-[#344054] bg-white border-[#D0D5DD] hover:border-[#2554C7] hover:text-[#2554C7]'
+                    }`}
                   >
                     {isTesting ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : isVerifiedOk ? (
+                      <CheckCircle2 className="w-3.5 h-3.5 text-[#16A34A]" />
                     ) : (
                       <Activity className="w-3.5 h-3.5" />
                     )}
-                    {isTesting ? '检测中...' : '测试连通性'}
+                    {isTesting ? '检测中...' : isVerifiedOk ? '已通过 · 重测' : '测试连通性'}
                   </button>
 
                   {engine.available ? (
@@ -619,12 +999,14 @@ export function ApiConfigStudio({
                     <span className="text-xs font-semibold text-[#111827] truncate">
                       {platform.name}
                     </span>
-                    <span
-                      className={`w-2 h-2 rounded-full shrink-0 ${
-                        isReady ? 'bg-[#16A34A]' : 'bg-[#CBD5E1]'
-                      }`}
-                      title={isReady ? '已就绪' : '未接入'}
-                    />
+                    {isReady ? (
+                      <CheckCircle2
+                        className="w-3.5 h-3.5 text-[#16A34A] shrink-0"
+                        aria-label="已就绪"
+                      />
+                    ) : (
+                      <span className="text-[10px] text-[#94A3B8] shrink-0">未接入</span>
+                    )}
                   </div>
                   <div className="mt-0.5 text-[11px] text-[#64748B] truncate">{platform.sub}</div>
                 </button>
@@ -882,6 +1264,59 @@ export function ApiConfigStudio({
             </label>
           </div>
 
+          {draftPingResult && (
+            <div
+              className={`px-3.5 py-3 rounded-lg text-xs border space-y-1.5 ${
+                draftPingResult.ok
+                  ? 'bg-[#F0FDF4] border-[#BBF7D0] text-[#15803D]'
+                  : 'bg-[#FEF2F2] border-[#FECACA] text-[#991B1B]'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 font-semibold">
+                  {draftPingResult.ok ? (
+                    <CheckCircle2 className="w-4 h-4 shrink-0 text-[#16A34A]" />
+                  ) : (
+                    <XCircle className="w-4 h-4 shrink-0 text-[#DC2626]" />
+                  )}
+                  <span>
+                    {draftPingResult.ok
+                      ? '当前 API Ping 测试通过（保存前校验）'
+                      : '当前 API Ping 测试未通过'}
+                  </span>
+                </div>
+                {draftPingResult.latencyMs > 0 && (
+                  <span className="font-mono-num text-[11px] opacity-85">
+                    响应耗时 {draftPingResult.latencyMs} ms
+                  </span>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px]">
+                <span>
+                  目标平台：<strong>{draftPingResult.targetPlatformLabel}</strong>
+                </span>
+                <span className="font-mono-num">
+                  模型：<strong>{draftPingResult.targetModelLabel}</strong>
+                </span>
+                <span>
+                  模型联通：
+                  <strong>{draftPingResult.modelReachable ? '正常' : '未通过'}</strong>
+                </span>
+                <span>
+                  Key 有效：
+                  <strong>{draftPingResult.keyValid ? '有效' : '无效或未配置'}</strong>
+                </span>
+              </div>
+
+              <p className="text-[11px] leading-relaxed opacity-90">
+                {draftPingResult.ok
+                  ? `${draftPingResult.message}。配置尚未正式生效，请点击下方保存按钮应用。`
+                  : draftPingResult.message}
+              </p>
+            </div>
+          )}
+
           {saveFeedback && (
             <div
               className={`px-3.5 py-2.5 rounded-lg text-xs border flex items-center gap-2 ${
@@ -891,7 +1326,7 @@ export function ApiConfigStudio({
               }`}
             >
               {saveFeedback.type === 'success' ? (
-                <Check className="w-4 h-4 shrink-0" />
+                <CheckCircle2 className="w-4 h-4 shrink-0 text-[#16A34A]" />
               ) : (
                 <XCircle className="w-4 h-4 shrink-0" />
               )}
@@ -902,31 +1337,81 @@ export function ApiConfigStudio({
           <div className="pt-2 flex flex-wrap items-center gap-3">
             <button
               type="button"
+              onClick={() => void handlePingCurrentDraft()}
+              disabled={isPingingCurrentDraft || savingMode !== null || isVerifyingAll}
+              title={`使用当前草稿配置（${currentDraftTarget.platformLabel} · ${currentDraftTarget.modelLabel}）发送一次轻量 Ping 测试`}
+              className={`inline-flex items-center justify-center gap-1.5 px-4 min-h-[44px] sm:min-h-0 sm:py-2.5 text-sm font-medium border rounded-lg transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50 ${
+                draftPingResult?.ok
+                  ? 'bg-[#F0FDF4] border-[#86EFAC] text-[#15803D] hover:bg-[#DCFCE7]'
+                  : 'bg-[#F8FAFF] border-[#BFDBFE] text-[#1D429E] hover:bg-[#EEF3FC]'
+              }`}
+            >
+              {isPingingCurrentDraft ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  Ping 测试中...
+                </>
+              ) : draftPingResult?.ok ? (
+                <>
+                  <CheckCircle2 className="w-4 h-4 text-[#16A34A]" />
+                  测试通过 · 重测 API
+                </>
+              ) : (
+                <>
+                  <Activity className="w-4 h-4" />
+                  测试当前 API
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
               onClick={() => void handleSave(true)}
-              disabled={isSaving}
+              disabled={savingMode !== null || isVerifyingAll || isPingingCurrentDraft}
               className="inline-flex items-center justify-center gap-1.5 px-5 min-h-[44px] sm:min-h-0 sm:py-2.5 text-sm font-medium text-white bg-[#2554C7] hover:bg-[#1E44A5] disabled:bg-[#94A3B8] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
             >
-              {isSaving ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
+              {savingMode === 'launch' ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  保存并校验中...
+                </>
               ) : (
-                <Play className="w-4 h-4" />
+                <>
+                  <Play className="w-4 h-4" />
+                  保存并启动演练
+                </>
               )}
-              保存并启动演练
             </button>
 
             <button
               type="button"
               onClick={() => void handleSave(false)}
-              disabled={isSaving}
-              className="inline-flex items-center justify-center gap-1.5 px-4 min-h-[44px] sm:min-h-0 sm:py-2.5 text-sm font-medium text-[#1D429E] bg-[#EEF3FC] hover:bg-[#E0EAFA] disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+              disabled={savingMode !== null || isVerifyingAll || isPingingCurrentDraft}
+              className={`inline-flex items-center justify-center gap-1.5 px-4 min-h-[44px] sm:min-h-0 sm:py-2.5 text-sm font-medium rounded-lg transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50 ${
+                justSavedConfirmed
+                  ? 'bg-[#F0FDF4] border border-[#86EFAC] text-[#15803D]'
+                  : 'text-[#1D429E] bg-[#EEF3FC] hover:bg-[#E0EAFA]'
+              }`}
             >
-              仅保存设置
+              {savingMode === 'save' ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  保存并校验中...
+                </>
+              ) : justSavedConfirmed ? (
+                <>
+                  <CheckCircle2 className="w-4 h-4 text-[#16A34A]" />
+                  已保存并校验
+                </>
+              ) : (
+                '仅保存并校验'
+              )}
             </button>
 
             <button
               type="button"
               onClick={() => void handleReset()}
-              disabled={isResetting}
+              disabled={isResetting || isVerifyingAll || isPingingCurrentDraft}
               className="inline-flex items-center justify-center gap-1.5 px-4 min-h-[44px] sm:min-h-0 sm:py-2.5 text-sm font-medium text-[#344054] bg-white border border-[#D0D5DD] hover:bg-[#F9FAFB] disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
             >
               {isResetting ? (
@@ -939,28 +1424,71 @@ export function ApiConfigStudio({
           </div>
         </section>
 
-        {/* Section 03: Local Personal Records Cleanse Only */}
+        {/* Section 03: Local Personal Records Cleanse & Privacy Guard */}
         <section className="lg:col-span-4 bg-white border border-[#E4E7EC] rounded-xl p-5 sm:p-6 space-y-4">
           <div className="pb-3.5 border-b border-[#F1F5F9]">
             <h2 className="text-base font-semibold text-[#111827]">
-              03. 本机个人记录管理
+              03. 本机隐私防护与彻底清理
             </h2>
             <p className="mt-0.5 text-xs text-[#64748B]">
-              所有演练与个人档案仅存在当前设备本地
+              个人档案、复盘与记录仅存于当前设备本地，服务端不落盘保存
             </p>
           </div>
 
-          <div className="grid grid-cols-3 gap-2.5 text-xs">
+          <button
+            type="button"
+            role="switch"
+            aria-checked={privacyMaskEnabled}
+            onClick={onTogglePrivacyMask}
+            className={`w-full px-3.5 py-2.5 rounded-lg border text-left flex items-center justify-between gap-2.5 transition-colors cursor-pointer ${
+              privacyMaskEnabled
+                ? 'bg-[#F0FDF4] border-[#86EFAC] text-[#15803D]'
+                : 'bg-[#F8FAFC] border-[#E4E7EC] text-[#344054] hover:border-[#CBD5E1]'
+            }`}
+          >
+            <div className="min-w-0">
+              <div className="text-xs font-semibold flex items-center gap-1.5">
+                <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                AI 请求与导出匿名脱敏
+              </div>
+              <p className="mt-0.5 text-[11px] opacity-85 leading-relaxed">
+                {privacyMaskEnabled
+                  ? '已开启：发往外部 AI 与导出文件自动隐藏真实昵称、城市、职业及联系方式'
+                  : '点击开启：隐藏真实昵称/城市/职业（手机号/邮箱/证件号始终自动过滤）'}
+              </p>
+            </div>
+            <span
+              aria-hidden="true"
+              className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                privacyMaskEnabled ? 'bg-[#16A34A]' : 'bg-[#CBD5E1]'
+              }`}
+            >
+              <span
+                className={`inline-block h-4 w-4 rounded-full bg-white shadow-xs transition-transform ${
+                  privacyMaskEnabled ? 'translate-x-4.5' : 'translate-x-0.5'
+                }`}
+              />
+            </span>
+          </button>
+
+          <div className="grid grid-cols-2 gap-2 text-xs">
             <div className="rounded-lg bg-[#F8FAFC] border border-[#E4E7EC] px-3 py-2">
-              <div className="text-[#64748B]">历史复盘</div>
+              <div className="text-[#64748B]">个人档案 / 诊断</div>
               <div className="mt-0.5 font-mono-num font-semibold text-[#111827]">
-                {privacySummary.debriefsCount} 份
+                {privacySummary.hasCustomProfile ? '已填写' : '空白'} ·{' '}
+                {privacySummary.hasDiagnosis ? '含报告' : '无报告'}
               </div>
             </div>
             <div className="rounded-lg bg-[#F8FAFC] border border-[#E4E7EC] px-3 py-2">
-              <div className="text-[#64748B]">自定义对象</div>
+              <div className="text-[#64748B]">历史复盘 / 情报</div>
               <div className="mt-0.5 font-mono-num font-semibold text-[#111827]">
-                {privacySummary.customPersonasCount} 位
+                {privacySummary.debriefsCount} 份 · {privacySummary.intelItemsCount} 条
+              </div>
+            </div>
+            <div className="rounded-lg bg-[#F8FAFC] border border-[#E4E7EC] px-3 py-2">
+              <div className="text-[#64748B]">自定义对象 / 置顶</div>
+              <div className="mt-0.5 font-mono-num font-semibold text-[#111827]">
+                {privacySummary.customPersonasCount} 位 · {privacySummary.pinnedSkillsCount} 篇
               </div>
             </div>
             <div className="rounded-lg bg-[#F8FAFC] border border-[#E4E7EC] px-3 py-2">
@@ -974,7 +1502,7 @@ export function ApiConfigStudio({
           {wipedNotice && (
             <div className="px-3 py-2 rounded-lg bg-[#F0FDF4] border border-[#BBF7D0] text-xs text-[#15803D] flex items-center gap-1.5">
               <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-              <span>已清空本机全部个人记录。</span>
+              <span>已彻底清空本机个人记录、浏览器存储与服务端临时缓存。</span>
             </div>
           )}
 
@@ -982,16 +1510,17 @@ export function ApiConfigStudio({
             <button
               type="button"
               onClick={() => setConfirmWipeOpen(true)}
-              disabled={totalLocalPrivacyRecords === 0 && !privacySummary.hasCustomProfile}
-              className="w-full inline-flex items-center justify-center gap-1.5 px-4 min-h-[42px] text-xs font-medium text-[#B91C1C] bg-[#FEF2F2] hover:bg-[#FEE2E2] border border-[#FECACA] disabled:opacity-45 disabled:cursor-not-allowed rounded-lg transition-colors cursor-pointer"
+              className="w-full inline-flex items-center justify-center gap-1.5 px-4 min-h-[42px] text-xs font-medium text-[#B91C1C] bg-[#FEF2F2] hover:bg-[#FEE2E2] border border-[#FECACA] rounded-lg transition-colors cursor-pointer"
             >
               <Trash2 className="w-3.5 h-3.5" />
-              一键清空本机全部个人记录
+              {hasAnyLocalPrivacyData
+                ? '一键彻底清空本机全部个人记录'
+                : '再次深度清理本机存储与缓存'}
             </button>
           ) : (
             <div className="p-3 rounded-lg bg-[#FEF2F2] border border-[#FECACA] space-y-2.5 text-xs">
               <p className="text-[#991B1B] leading-relaxed">
-                确定清空当前设备的个人档案、复盘记录、自定义对象与勋章统计？
+                确定彻底清除？将清空个人档案、AI 诊断、全部历史复盘与笔记、当前聊天记录、自定义对象、联网情报、勋章统计、浏览器本地/会话缓存及服务端临时缓存（不可恢复）。
               </p>
               <div className="flex items-center justify-end gap-2">
                 <button
@@ -1003,16 +1532,72 @@ export function ApiConfigStudio({
                 </button>
                 <button
                   type="button"
-                  onClick={handleConfirmPrivacyWipe}
+                  onClick={() => void handleConfirmPrivacyWipe()}
                   className="px-3 py-1.5 text-xs font-medium text-white bg-[#DC2626] hover:bg-[#B91C1C] rounded-md cursor-pointer"
                 >
-                  确认清空
+                  确认彻底清除
                 </button>
               </div>
             </div>
           )}
         </section>
       </div>
+
+      {/* Floating Verification & Save Feedback Toast */}
+      {toast && (
+        <div
+          key={toast.id}
+          role="status"
+          aria-live="polite"
+          className={`fixed bottom-20 left-3 right-3 sm:left-auto sm:bottom-6 sm:right-6 z-50 sm:w-[360px] bg-white rounded-xl shadow-lg border p-3.5 flex items-start gap-3 badge-reveal-pop ${
+            toast.type === 'success'
+              ? 'border-[#16A34A]'
+              : toast.type === 'warning'
+                ? 'border-[#D97706]'
+                : 'border-[#DC2626]'
+          }`}
+        >
+          <div
+            className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
+              toast.type === 'success'
+                ? 'bg-[#ECFDF5] text-[#15803D]'
+                : toast.type === 'warning'
+                  ? 'bg-[#FFFBEB] text-[#B45309]'
+                  : 'bg-[#FEF2F2] text-[#DC2626]'
+            }`}
+          >
+            {toast.type === 'success' ? (
+              <ShieldCheck className="w-4 h-4" />
+            ) : toast.type === 'warning' ? (
+              <Activity className="w-4 h-4" />
+            ) : (
+              <XCircle className="w-4 h-4" />
+            )}
+          </div>
+          <div className="min-w-0 flex-1">
+            <div
+              className={`text-xs font-semibold ${
+                toast.type === 'success'
+                  ? 'text-[#15803D]'
+                  : toast.type === 'warning'
+                    ? 'text-[#B45309]'
+                    : 'text-[#B91C1C]'
+              }`}
+            >
+              {toast.title}
+            </div>
+            <p className="mt-0.5 text-xs text-[#475569] leading-relaxed">{toast.detail}</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setToast(null)}
+            aria-label="关闭通知"
+            className="p-1 text-[#94A3B8] hover:text-[#475569] rounded-md cursor-pointer shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
     </div>
   );
 }

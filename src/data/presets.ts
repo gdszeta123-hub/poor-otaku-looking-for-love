@@ -554,6 +554,7 @@ export const COMMON_GAME_TAGS = [
   '鹅鸭杀',
   'CS2',
   '王者荣耀',
+  'FGO / 型月',
   '桌游 / 剧本杀',
 ];
 

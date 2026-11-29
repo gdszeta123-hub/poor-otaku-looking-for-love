@@ -30,6 +30,8 @@ export const DEFAULT_TRAINING_METRICS: TrainingMetrics = {
   gendersPracticed: [],
   twistsHandled: 0,
   blindboxPlayed: 0,
+  difficultyBoostClears: 0,
+  difficultyBoostBonusPoints: 0,
   unlockedAt: {},
   equippedTitleId: null,
 };
@@ -105,6 +107,14 @@ export function getEffectiveMetrics(
     ...(metrics.bestDimensionScores ?? {}),
   };
 
+  const debriefBoostClears = debriefs.filter(
+    (d) => d.difficultyBoost && d.difficultyCleared
+  ).length;
+  const debriefBoostBonus = debriefs.reduce(
+    (sum, d) => sum + (d.difficultyBoost && d.achievementBonusPoints ? d.achievementBonusPoints : 0),
+    0
+  );
+
   return {
     ...DEFAULT_TRAINING_METRICS,
     ...metrics,
@@ -124,6 +134,11 @@ export function getEffectiveMetrics(
     gendersPracticed: Array.isArray(metrics.gendersPracticed)
       ? (metrics.gendersPracticed as UserGender[])
       : [],
+    difficultyBoostClears: Math.max(metrics.difficultyBoostClears || 0, debriefBoostClears),
+    difficultyBoostBonusPoints: Math.max(
+      metrics.difficultyBoostBonusPoints || 0,
+      debriefBoostBonus
+    ),
     unlockedAt: metrics.unlockedAt ?? {},
   };
 }
@@ -423,6 +438,30 @@ export const ACHIEVEMENT_CATALOG: AchievementDefinition[] = [
         target: 75,
         unit: '分',
         unlocked: val >= 75,
+      };
+    },
+  },
+  {
+    id: 'hardcore_challenger',
+    title: '破防攻坚手',
+    subtitle: '在高防御挑战下依然稳住气场通关',
+    description: '开启演练对象的「难度增强」开关，在对方更具防备与挑剔的对话考验中沉着化解并顺利通关。',
+    requirementText: '在「难度增强」模式下完成 1 次通关演练（≥3轮且好感度≥60）',
+    category: '临场博弈',
+    tier: 'gold',
+    tierLabel: '大师勋章',
+    points: 90,
+    attributeTag: '高难攻坚',
+    traitPerk: '破除防御 · 额外荣誉分加成',
+    iconKey: 'flame',
+    evaluate: (metrics, debriefs) => {
+      const eff = getEffectiveMetrics(metrics, debriefs);
+      const count = eff.difficultyBoostClears || 0;
+      return {
+        current: Math.min(1, count),
+        target: 1,
+        unit: '次',
+        unlocked: count >= 1,
       };
     },
   },

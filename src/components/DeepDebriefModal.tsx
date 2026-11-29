@@ -8,6 +8,7 @@ import {
   Download,
   FileText,
   Film,
+  Flame,
   Loader2,
   MessageSquareQuote,
   NotebookPen,
@@ -15,6 +16,7 @@ import {
   RotateCcw,
   Sparkles,
   TrendingUp,
+  Trophy,
   X,
 } from 'lucide-react';
 import type {
@@ -28,6 +30,7 @@ import type {
 } from '../types/training';
 import { exportDebriefsAsMarkdown } from '../utils/exportDebriefs';
 import { exportSessionDebriefAsPdf } from '../utils/exportSessionDebriefPdf';
+import { buildPrivacySafeProfile } from '../utils/privacyGuard';
 import { getCategoryStyle } from './PracticeNotesPanel';
 import { SessionReplayVideoPanel } from './SessionReplayVideoPanel';
 import {
@@ -46,6 +49,7 @@ interface DeepDebriefModalProps {
   personaName: string;
   stageName: string;
   userProfile: UserProfile;
+  privacyMaskEnabled?: boolean;
   awardedDynamicBadges?: SessionAwardedDynamicBadge[];
   sessionDynamicSnapshot?: DynamicBadgeSessionSnapshot | null;
   onOpenDynamicBadges?: () => void;
@@ -93,6 +97,7 @@ export function DeepDebriefModal({
   personaName,
   stageName,
   userProfile,
+  privacyMaskEnabled = false,
   awardedDynamicBadges = [],
   sessionDynamicSnapshot = null,
   onOpenDynamicBadges,
@@ -138,7 +143,12 @@ export function DeepDebriefModal({
 
   const handleExportMarkdown = () => {
     if (!debrief) return;
-    exportDebriefsAsMarkdown([debrief], userProfile, `${debrief.personaName}-深度复盘`);
+    exportDebriefsAsMarkdown(
+      [debrief],
+      userProfile,
+      `${debrief.personaName}-深度复盘`,
+      privacyMaskEnabled
+    );
     setExportedFlag(true);
     window.setTimeout(() => setExportedFlag(false), 2400);
   };
@@ -153,6 +163,7 @@ export function DeepDebriefModal({
         messages,
         userProfile,
         persona,
+        anonymize: privacyMaskEnabled,
       });
       setPdfExportedFlag(true);
       window.setTimeout(() => setPdfExportedFlag(false), 2600);
@@ -201,6 +212,15 @@ export function DeepDebriefModal({
                 <>
                   <span aria-hidden="true">·</span>
                   <span>剧本：{debrief.scenarioTitle}</span>
+                </>
+              )}
+              {debrief?.difficultyBoost && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="inline-flex items-center gap-1 font-medium text-[#C2410C]">
+                    <Flame className="w-3 h-3" />
+                    难度增强模式
+                  </span>
                 </>
               )}
               {debrief && (
@@ -343,6 +363,55 @@ export function DeepDebriefModal({
             </div>
           ) : debrief ? (
             <>
+              {/* Difficulty Boost Challenge Reward Banner */}
+              {activeTab === 'all' && debrief.difficultyBoost && (
+                <section
+                  className={`rounded-xl border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                    debrief.difficultyCleared
+                      ? 'bg-[#FFF8F3] border-[#FDBA74]'
+                      : 'bg-[#F8FAFC] border-[#E4E7EC]'
+                  }`}
+                >
+                  <div className="flex items-start gap-3 min-w-0">
+                    <span
+                      className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${
+                        debrief.difficultyCleared
+                          ? 'bg-[#FFEDD5] text-[#C2410C]'
+                          : 'bg-[#E2E8F0] text-[#475569]'
+                      }`}
+                    >
+                      {debrief.difficultyCleared ? (
+                        <Trophy className="w-4 h-4" />
+                      ) : (
+                        <Flame className="w-4 h-4" />
+                      )}
+                    </span>
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="text-sm font-semibold text-[#111827]">
+                        {debrief.difficultyCleared
+                          ? '难度增强挑战通关成功'
+                          : '难度增强挑战 · 尚未达通关门槛'}
+                      </div>
+                      <p className="text-xs text-[#526071] leading-relaxed">
+                        {debrief.difficultyCleared
+                          ? '你在高防御、高挑战对话下稳住了推进节奏，并推进了「破防攻坚手」勋章进度。'
+                          : `单场演练满 3 轮且最终好感度达到 60 以上即可通关并赢得额外成就荣誉分（当前 ${debrief.turnsCount} 轮 / 好感度 ${debrief.finalAffinity}）。`}
+                      </p>
+                    </div>
+                  </div>
+                  {debrief.difficultyCleared && (
+                    <div className="shrink-0 text-left sm:text-right font-mono-num">
+                      <div className="text-base font-bold text-[#C2410C]">
+                        {(debrief.achievementBonusPoints ?? 0) > 0
+                          ? `+${debrief.achievementBonusPoints} 成就荣誉分`
+                          : '奖励已入账'}
+                      </div>
+                      <div className="text-[11px] text-[#9A3412]">已同步计入成就中心</div>
+                    </div>
+                  )}
+                </section>
+              )}
+
               {/* Band 1: Narrative Verdict & Conversation Arc (Always shown in 'all') */}
               {activeTab === 'all' && (
                 <section className="rounded-xl bg-[#F8FAFF] border border-[#DBEAFE] p-5 space-y-3">
@@ -674,7 +743,7 @@ export function DeepDebriefModal({
                 <SessionReplayVideoPanel
                   debrief={debrief}
                   messages={messages}
-                  userProfile={userProfile}
+                  userProfile={buildPrivacySafeProfile(userProfile, privacyMaskEnabled)}
                   persona={persona}
                 />
               )}

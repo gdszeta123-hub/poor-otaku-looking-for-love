@@ -26,6 +26,7 @@ interface PracticeNotesPanelProps {
   onAddNote: (note: Omit<PracticeNote, 'id' | 'createdAt'>) => void;
   onUpdateNote: (id: string, content: string, category: PracticeNoteCategory) => void;
   onDeleteNote: (id: string) => void;
+  onClearAllNotes?: () => void;
 }
 
 const NOTE_CATEGORIES: {
@@ -94,6 +95,7 @@ export function PracticeNotesPanel({
   onAddNote,
   onUpdateNote,
   onDeleteNote,
+  onClearAllNotes,
 }: PracticeNotesPanelProps) {
   const [selectedCategory, setSelectedCategory] = useState<PracticeNoteCategory>('个人心得');
   const [draftContent, setDraftContent] = useState('');
@@ -101,6 +103,7 @@ export function PracticeNotesPanel({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingContent, setEditingContent] = useState('');
   const [editingCategory, setEditingCategory] = useState<PracticeNoteCategory>('个人心得');
+  const [confirmClearAllOpen, setConfirmClearAllOpen] = useState(false);
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -249,9 +252,22 @@ export function PracticeNotesPanel({
       {/* Saved Notes List Header & Filter */}
       <div className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-xs font-semibold text-[#111827] font-mono-num">
-            本场演练笔记（{notes.length} 条）
-          </span>
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-semibold text-[#111827] font-mono-num">
+              本场演练笔记（{notes.length} 条）
+            </span>
+            {notes.length > 0 && onClearAllNotes && (
+              <button
+                type="button"
+                onClick={() => setConfirmClearAllOpen((v) => !v)}
+                className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium text-[#64748B] hover:text-[#DC2626] hover:bg-[#FEF2F2] rounded transition-colors cursor-pointer"
+                title="清空本场所有演练笔记"
+              >
+                <Trash2 className="w-3 h-3" />
+                清空笔记
+              </button>
+            )}
+          </div>
           {notes.length > 0 && (
             <div className="flex items-center gap-1 p-0.5 bg-[#F1F5F9] rounded-md">
               {(['all', '个人心得', '心理预测', '复盘批注'] as const).map((cat) => (
@@ -271,6 +287,31 @@ export function PracticeNotesPanel({
             </div>
           )}
         </div>
+
+        {confirmClearAllOpen && notes.length > 0 && onClearAllNotes && (
+          <div className="p-2.5 rounded-lg bg-[#FEF2F2] border border-[#FECACA] flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="text-[#991B1B]">确定清空本场全部 {notes.length} 条演练笔记？</span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setConfirmClearAllOpen(false)}
+                className="px-2 py-1 text-[11px] text-[#475569] bg-white border border-[#D0D5DD] rounded cursor-pointer"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onClearAllNotes();
+                  setConfirmClearAllOpen(false);
+                }}
+                className="px-2.5 py-1 text-[11px] font-medium text-white bg-[#DC2626] hover:bg-[#B91C1C] rounded cursor-pointer"
+              >
+                确认清空
+              </button>
+            </div>
+          </div>
+        )}
 
         {notes.length === 0 ? (
           <div className="py-8 px-4 rounded-lg border border-dashed border-[#D0D5DD] text-center space-y-1.5">

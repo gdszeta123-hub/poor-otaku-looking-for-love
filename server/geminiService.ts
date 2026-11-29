@@ -1,4 +1,10 @@
-import { GoogleGenAI, Type, type GenerateContentParameters, type GenerateContentResponse } from '@google/genai';
+import {
+  GoogleGenAI,
+  ThinkingLevel,
+  Type,
+  type GenerateContentParameters,
+  type GenerateContentResponse,
+} from '@google/genai';
 import type {
   ApiEngineId,
   ChatMessage,
@@ -7,6 +13,9 @@ import type {
   CompatProviderPresetId,
   EngineOptionInfo,
   EngineTestResult,
+  HobbyKnowledgeEntry,
+  HobbyKnowledgeModeType,
+  HobbyKnowledgeSyncResult,
   Persona,
   ProfileDiagnosis,
   RandomEventTwist,
@@ -14,6 +23,7 @@ import type {
   RuntimeApiConfig,
   ServerSecretStatus,
   SessionDebrief,
+  SmartIcebreakerSuggestion,
   ToneStyleId,
   TrainingStageId,
   UserProfile,
@@ -22,7 +32,12 @@ import type {
 } from '../src/types/training.ts';
 import { getToneStyleOption } from '../src/data/presets.ts';
 import { loadProfileSkillContext, loadStageSkillContext } from './goutoujunshiLoader.ts';
-import { buildVerifiedHobbyContext } from './hobbyFactBase.ts';
+import {
+  buildVerifiedHobbyContext,
+  findBuiltInHobbyEntry,
+  findSyncedHobbyEntry,
+  upsertSyncedHobbyEntries,
+} from './hobbyFactBase.ts';
 
 const PRIMARY_GEMINI_MODEL = 'gemini-4-hydrogen';
 const FAST_GEMINI_MODEL = 'gemini-3.1-flash-lite';
@@ -113,46 +128,43 @@ export function getRuntimeApiConfig(): RuntimeApiConfig {
   return { ...runtimeApiConfig };
 }
 
-export function updateRuntimeApiConfig(partial: Partial<RuntimeApiConfig>): RuntimeApiConfig {
+function buildSanitizedRuntimeConfig(
+  partial: Partial<RuntimeApiConfig>,
+  base: RuntimeApiConfig
+): RuntimeApiConfig {
   const nextDefaultEngine =
     typeof partial.defaultEngine === 'string' &&
     VALID_ENGINE_IDS.includes(partial.defaultEngine as ApiEngineId)
       ? (partial.defaultEngine as ApiEngineId)
-      : runtimeApiConfig.defaultEngine;
+      : base.defaultEngine;
 
   const nextCompatProviderId =
     typeof partial.compatProviderId === 'string' &&
     COMPAT_PROVIDER_PRESETS.some((p) => p.id === partial.compatProviderId)
       ? (partial.compatProviderId as CompatProviderPresetId)
-      : runtimeApiConfig.compatProviderId;
+      : base.compatProviderId;
 
   const nextCompatModel =
     typeof partial.compatModel === 'string'
       ? partial.compatModel.trim() === ''
         ? ''
-        : sanitizeModelId(partial.compatModel, runtimeApiConfig.compatModel)
-      : runtimeApiConfig.compatModel;
+        : sanitizeModelId(partial.compatModel, base.compatModel)
+      : base.compatModel;
 
   const nextTimeout =
     typeof partial.requestTimeoutMs === 'number' && Number.isFinite(partial.requestTimeoutMs)
       ? Math.min(90000, Math.max(10000, Math.round(partial.requestTimeoutMs)))
-      : runtimeApiConfig.requestTimeoutMs;
+      : base.requestTimeoutMs;
 
   const nextRetries =
     typeof partial.maxRetries === 'number' && Number.isFinite(partial.maxRetries)
       ? Math.min(3, Math.max(1, Math.round(partial.maxRetries)))
-      : runtimeApiConfig.maxRetries;
+      : base.maxRetries;
 
-  runtimeApiConfig = {
+  return {
     defaultEngine: nextDefaultEngine,
-    deepseekFlashModel: sanitizeModelId(
-      partial.deepseekFlashModel,
-      runtimeApiConfig.deepseekFlashModel
-    ),
-    deepseekProModel: sanitizeModelId(
-      partial.deepseekProModel,
-      runtimeApiConfig.deepseekProModel
-    ),
+    deepseekFlashModel: sanitizeModelId(partial.deepseekFlashModel, base.deepseekFlashModel),
+    deepseekProModel: sanitizeModelId(partial.deepseekProModel, base.deepseekProModel),
     compatProviderId: nextCompatProviderId,
     compatModel: nextCompatModel,
     requestTimeoutMs: nextTimeout,
@@ -160,9 +172,12 @@ export function updateRuntimeApiConfig(partial: Partial<RuntimeApiConfig>): Runt
     enableAutoFailover:
       typeof partial.enableAutoFailover === 'boolean'
         ? partial.enableAutoFailover
-        : runtimeApiConfig.enableAutoFailover,
+        : base.enableAutoFailover,
   };
+}
 
+export function updateRuntimeApiConfig(partial: Partial<RuntimeApiConfig>): RuntimeApiConfig {
+  runtimeApiConfig = buildSanitizedRuntimeConfig(partial, runtimeApiConfig);
   return getRuntimeApiConfig();
 }
 
@@ -171,16 +186,18 @@ export function resetRuntimeApiConfig(): RuntimeApiConfig {
   return getRuntimeApiConfig();
 }
 
-function resolveEffectiveCompatEndpoint(): { baseUrl: string; model: string; providerLabel: string } | null {
+function resolveEffectiveCompatEndpoint(
+  config: RuntimeApiConfig = runtimeApiConfig
+): { baseUrl: string; model: string; providerLabel: string } | null {
   const apiKey = process.env.OPENAI_COMPAT_API_KEY?.trim();
   if (!apiKey) return null;
 
-  const preset = COMPAT_PROVIDER_PRESETS.find((p) => p.id === runtimeApiConfig.compatProviderId);
+  const preset = COMPAT_PROVIDER_PRESETS.find((p) => p.id === config.compatProviderId);
   const baseUrl =
     preset && preset.id !== 'env'
       ? preset.baseUrl
       : (process.env.OPENAI_COMPAT_BASE_URL || '').trim();
-  const model = (runtimeApiConfig.compatModel || process.env.OPENAI_COMPAT_MODEL || '').trim();
+  const model = (config.compatModel || process.env.OPENAI_COMPAT_MODEL || '').trim();
 
   if (!baseUrl || !model) return null;
   return {
@@ -314,7 +331,7 @@ function getAiClient(): GoogleGenAI {
     apiKey,
     httpOptions: {
       headers: {
-        'User-Agent': 'tongpin-training-studio/1.0',
+        'User-Agent': 'aistudio-build',
       },
     },
   });
@@ -332,14 +349,25 @@ function isQuotaExhaustedError(err: unknown): boolean {
 function isTransientRetryableError(err: unknown): boolean {
   if (isQuotaExhaustedError(err)) return false;
   const msg = err instanceof Error ? err.message : String(err);
+  const lower = msg.toLowerCase();
   return (
     msg.includes('503') ||
+    msg.includes('502') ||
+    msg.includes('504') ||
+    msg.includes('500') ||
     msg.includes('UNAVAILABLE') ||
-    msg.includes('high demand') ||
-    msg.includes('overloaded') ||
+    msg.includes('DEADLINE_EXCEEDED') ||
+    msg.includes('INTERNAL') ||
+    lower.includes('high demand') ||
+    lower.includes('overloaded') ||
+    lower.includes('timeout') ||
+    lower.includes('timed out') ||
+    lower.includes('aborted') ||
+    lower.includes('<!doctype') ||
+    lower.includes('unexpected token') ||
     msg.includes('ECONNRESET') ||
     msg.includes('ETIMEDOUT') ||
-    msg.includes('fetch failed')
+    lower.includes('fetch failed')
   );
 }
 
@@ -351,39 +379,72 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error(`TIMEOUT: ${label} 响应超时 (${Math.round(timeoutMs / 1000)}s)`));
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+  }
+}
+
 async function callGeminiModelWithRetry(
   model: string,
   params: Omit<GenerateContentParameters, 'model'>,
-  maxAttempts = 2
+  maxAttempts = 2,
+  timeoutOverrideMs?: number
 ): Promise<GenerateContentResponse> {
   const ai = getAiClient();
   let lastError: unknown;
 
   // Gemini 4 series prohibits deprecated sampling params (temperature/topP/topK/candidateCount)
-  const sanitizedParams: Omit<GenerateContentParameters, 'model'> =
-    model.startsWith('gemini-4-') && params.config
-      ? {
-          ...params,
-          config: {
-            ...params.config,
-            temperature: undefined,
-            topP: undefined,
-            topK: undefined,
-            candidateCount: undefined,
+  // and defaults to ThinkingLevel.HIGH (slow 20-60s); use ThinkingLevel.LOW for fast interactive turns.
+  const sanitizedParams: Omit<GenerateContentParameters, 'model'> = model.startsWith('gemini-4-')
+    ? {
+        ...params,
+        config: {
+          ...(params.config ?? {}),
+          temperature: undefined,
+          topP: undefined,
+          topK: undefined,
+          candidateCount: undefined,
+          thinkingConfig: params.config?.thinkingConfig ?? {
+            thinkingLevel: ThinkingLevel.LOW,
           },
-        }
-      : params;
+        },
+      }
+    : params;
+
+  const effectiveTimeoutMs = timeoutOverrideMs ?? Math.min(runtimeApiConfig.requestTimeoutMs, 24000);
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
-      return await ai.models.generateContent({
-        model,
-        ...sanitizedParams,
-      });
+      return await withTimeout(
+        ai.models.generateContent({
+          model,
+          ...sanitizedParams,
+        }),
+        effectiveTimeoutMs,
+        model
+      );
     } catch (err) {
       lastError = err;
-      // Do not burn retries on hard 429 quota exhaustion — fail over immediately
-      if (!isTransientRetryableError(err) || attempt === maxAttempts) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      // Do not burn retries on hard 429 quota exhaustion or timeouts — fail over immediately
+      if (
+        !isTransientRetryableError(err) ||
+        errMsg.includes('TIMEOUT:') ||
+        attempt === maxAttempts
+      ) {
         break;
       }
       await sleep(700 * attempt);
@@ -442,6 +503,119 @@ async function fetchLiveWebSearchResults(
   }
 }
 
+async function fetchLiveHobbyReferenceDocs(
+  topicName: string,
+  category: 'game' | 'hobby'
+): Promise<{ title: string; uri: string; snippet: string }[]> {
+  const cleanTopic = topicName.trim();
+  const wikiSearchQuery = category === 'game' ? `${cleanTopic} 游戏` : cleanTopic;
+
+  const normalizeForMatch = (text: string) =>
+    text.toLowerCase().replace(/[\s·\-_/()（）《》【】:,，。!！?？]/g, '');
+  const topicNorm = normalizeForMatch(cleanTopic);
+  const topicTokens = cleanTopic
+    .split(/[\s/·、,，-]+/)
+    .map((t) => normalizeForMatch(t))
+    .filter((t) => t.length >= 2);
+
+  const isRelevantDoc = (title: string, snippet: string) => {
+    const titleNorm = normalizeForMatch(title);
+    const snippetNorm = normalizeForMatch(snippet);
+    if (topicNorm.length >= 2 && (titleNorm.includes(topicNorm) || snippetNorm.includes(topicNorm))) {
+      return true;
+    }
+    if (topicTokens.length > 0 && topicTokens.some((tok) => titleNorm.includes(tok))) {
+      return true;
+    }
+    // Check 2-char bigrams for Traditional/Simplified Chinese variants (e.g. 隻狼 vs 只狼)
+    if (topicNorm.length >= 2) {
+      let matchedChars = 0;
+      for (const ch of topicNorm) {
+        if (titleNorm.includes(ch)) matchedChars += 1;
+      }
+      if (matchedChars >= Math.min(2, topicNorm.length) && titleNorm.length <= topicNorm.length + 10) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const fetchZhWiki = async (): Promise<{ title: string; uri: string; snippet: string }[]> => {
+    try {
+      const searchUrl = `https://zh.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(
+        cleanTopic
+      )}&srlimit=4&utf8=1&format=json`;
+      const res = await fetch(searchUrl, {
+        headers: {
+          'User-Agent': 'TongpinTrainerBot/1.0 (educational-hobby-kb)',
+          Accept: 'application/json',
+        },
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!res.ok) return [];
+      const data = (await res.json()) as {
+        query?: { search?: Array<{ title?: string; snippet?: string; pageid?: number }> };
+      };
+      const rawHits = (data.query?.search ?? []).filter(
+        (h): h is { title: string; snippet?: string } =>
+          Boolean(h.title) &&
+          isRelevantDoc(h.title || '', (h.snippet || '').replace(/<[^>]+>/g, ''))
+      );
+      if (rawHits.length === 0) return [];
+
+      const topTitles = rawHits.slice(0, 2).map((h) => h.title);
+      const extractMap = new Map<string, string>();
+      if (topTitles.length > 0) {
+        try {
+          const extUrl = `https://zh.wikipedia.org/w/api.php?action=query&prop=extracts&exintro=1&explaintext=1&exchars=500&titles=${encodeURIComponent(
+            topTitles.join('|')
+          )}&format=json&utf8=1`;
+          const extRes = await fetch(extUrl, {
+            headers: { 'User-Agent': 'TongpinTrainerBot/1.0 (educational-hobby-kb)' },
+            signal: AbortSignal.timeout(4500),
+          });
+          if (extRes.ok) {
+            const extData = (await extRes.json()) as {
+              query?: { pages?: Record<string, { title?: string; extract?: string }> };
+            };
+            Object.values(extData.query?.pages ?? {}).forEach((p) => {
+              if (p.title && p.extract) {
+                extractMap.set(p.title, p.extract.replace(/\s+/g, ' ').trim());
+              }
+            });
+          }
+        } catch {
+          // Keep search snippet fallback
+        }
+      }
+
+      return rawHits.slice(0, 2).map((h) => ({
+        title: `${h.title} - 维基百科`,
+        uri: `https://zh.wikipedia.org/wiki/${encodeURIComponent(h.title.replace(/ /g, '_'))}`,
+        snippet:
+          extractMap.get(h.title) ||
+          (h.snippet || '').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim(),
+      }));
+    } catch {
+      return [];
+    }
+  };
+
+  const [wikiDocs, newsDocs] = await Promise.all([
+    fetchZhWiki(),
+    fetchLiveWebSearchResults(wikiSearchQuery),
+  ]);
+
+  const relevantNewsDocs = newsDocs.filter((d) => isRelevantDoc(d.title, d.snippet));
+  const dedup = new Map<string, { title: string; uri: string; snippet: string }>();
+  for (const doc of [...wikiDocs, ...relevantNewsDocs.slice(0, 3)]) {
+    if (doc.uri && !dedup.has(doc.uri)) {
+      dedup.set(doc.uri, doc);
+    }
+  }
+  return Array.from(dedup.values()).slice(0, 5);
+}
+
 async function callOpenAIStyleEndpoint(options: {
   baseUrl: string;
   apiKey: string;
@@ -451,6 +625,8 @@ async function callOpenAIStyleEndpoint(options: {
   useJsonFormat: boolean;
   providerLabel: string;
   thinkingType?: 'enabled' | 'disabled';
+  timeoutMs?: number;
+  maxAttempts?: number;
 }): Promise<string> {
   const normalizedBase = options.baseUrl.replace(/\/+$/, '');
   const endpoint = normalizedBase.endsWith('/chat/completions')
@@ -476,7 +652,8 @@ async function callOpenAIStyleEndpoint(options: {
     body.thinking = { type: options.thinkingType };
   }
 
-  const maxAttempts = Math.min(3, Math.max(1, runtimeApiConfig.maxRetries));
+  const maxAttempts = options.maxAttempts ?? Math.min(3, Math.max(1, runtimeApiConfig.maxRetries));
+  const timeoutMs = options.timeoutMs ?? runtimeApiConfig.requestTimeoutMs;
   let lastError: unknown;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
@@ -487,7 +664,7 @@ async function callOpenAIStyleEndpoint(options: {
           Authorization: `Bearer ${options.apiKey}`,
         },
         body: JSON.stringify(body),
-        signal: AbortSignal.timeout(runtimeApiConfig.requestTimeoutMs),
+        signal: AbortSignal.timeout(timeoutMs),
       });
 
       if (!res.ok) {
@@ -501,7 +678,13 @@ async function callOpenAIStyleEndpoint(options: {
         throw err;
       }
 
-      const data = (await res.json()) as {
+      const rawBody = await res.text();
+      if (!rawBody || rawBody.trim().startsWith('<')) {
+        throw new Error(
+          `${options.providerLabel} 返回了非 JSON 响应（可能是网关繁忙或线路超时），请重试或切换通道。`
+        );
+      }
+      const data = JSON.parse(rawBody) as {
         choices?: { message?: { content?: string } }[];
       };
       return data.choices?.[0]?.message?.content ?? '{}';
@@ -639,9 +822,9 @@ async function generateWithEngine(
     };
   }
 
-  // Auto-fallback mode: gemini-4-hydrogen -> gemini-3.1-flash-lite -> deepseek-flash -> openai-compat
+  // Auto-fallback mode: gemini-4-hydrogen (fast 18s timeout) -> gemini-3.1-flash-lite -> deepseek-flash -> openai-compat
   try {
-    const response = await callGeminiModelWithRetry(PRIMARY_GEMINI_MODEL, params, retryAttempts);
+    const response = await callGeminiModelWithRetry(PRIMARY_GEMINI_MODEL, params, 1, 18000);
     return {
       response,
       rawText: response.text ?? '',
@@ -653,7 +836,7 @@ async function generateWithEngine(
       throw primaryErr;
     }
     try {
-      const fallbackResponse = await callGeminiModelWithRetry(FAST_GEMINI_MODEL, params, 1);
+      const fallbackResponse = await callGeminiModelWithRetry(FAST_GEMINI_MODEL, params, 1, 18000);
       return {
         response: fallbackResponse,
         rawText: fallbackResponse.text ?? '',
@@ -680,42 +863,249 @@ async function generateWithEngine(
   }
 }
 
-export async function testEngineConnection(engineId: ApiEngineId): Promise<EngineTestResult> {
+function classifyPingError(err: unknown): {
+  message: string;
+  keyValid: boolean;
+  modelReachable: boolean;
+} {
+  const raw = err instanceof Error ? err.message : '通道连通性检测失败';
+  const lower = raw.toLowerCase();
+
+  if (raw.includes('尚未配置') || raw.includes('未填写模型')) {
+    return { message: raw.slice(0, 180), keyValid: false, modelReachable: false };
+  }
+  if (
+    lower.includes('(401)') ||
+    lower.includes('(403)') ||
+    lower.includes('api_key_invalid') ||
+    lower.includes('invalid_api_key') ||
+    lower.includes('invalid api key') ||
+    lower.includes('unauthorized') ||
+    lower.includes('authentication') ||
+    lower.includes('incorrect api key')
+  ) {
+    return {
+      message: `API Key 无效或无访问权限，请检查服务端环境变量配置。（${raw.slice(0, 110)}）`,
+      keyValid: false,
+      modelReachable: false,
+    };
+  }
+  if (
+    lower.includes('(404)') ||
+    lower.includes('model_not_found') ||
+    lower.includes('model not found') ||
+    lower.includes('does not exist') ||
+    lower.includes('not_found')
+  ) {
+    return {
+      message: `API Key 已通过鉴权，但所选模型不存在或当前账号无权调用，请重新拉取并选择模型。`,
+      keyValid: true,
+      modelReachable: false,
+    };
+  }
+  if (
+    lower.includes('(429)') ||
+    lower.includes('rate limit') ||
+    lower.includes('quota') ||
+    lower.includes('resource_exhausted') ||
+    lower.includes('insufficient_balance') ||
+    lower.includes('insufficient balance')
+  ) {
+    return {
+      message: `API Key 有效，但当前账号额度不足或触发限流 (429)，请稍后重试或切换通道。`,
+      keyValid: true,
+      modelReachable: false,
+    };
+  }
+  if (
+    lower.includes('503') ||
+    lower.includes('unavailable') ||
+    lower.includes('high demand') ||
+    lower.includes('overloaded') ||
+    lower.includes('(502)') ||
+    lower.includes('(504)')
+  ) {
+    return {
+      message: `API Key 有效，但目标模型服务当前暂时繁忙 (503)，请稍后重试或切换其他通道。`,
+      keyValid: true,
+      modelReachable: false,
+    };
+  }
+  if (lower.includes('timeout') || lower.includes('abort') || lower.includes('timed out')) {
+    return {
+      message: `Ping 请求超时，模型端点暂未响应，请检查网络连接或适当调大超时时间。`,
+      keyValid: false,
+      modelReachable: false,
+    };
+  }
+  return {
+    message: raw.slice(0, 180),
+    keyValid: false,
+    modelReachable: false,
+  };
+}
+
+export async function testEngineConnection(
+  engineId: ApiEngineId,
+  draftOverride?: Partial<RuntimeApiConfig>
+): Promise<EngineTestResult> {
   const started = Date.now();
-  try {
-    const res = await generateWithEngine(engineId, {
-      contents: '请仅返回 JSON：{"status":"ok"}',
-      config: {
-        systemInstruction: '你是接口连通性检测服务，请仅输出 {"status":"ok"}。',
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            status: { type: Type.STRING },
-          },
-          required: ['status'],
+  const isDraftTest = Boolean(draftOverride);
+  // Build ephemeral sanitized config without mutating live runtimeApiConfig
+  const effectiveConfig = draftOverride
+    ? buildSanitizedRuntimeConfig(draftOverride, runtimeApiConfig)
+    : runtimeApiConfig;
+  const pingTimeoutMs = Math.min(effectiveConfig.requestTimeoutMs, 15000);
+
+  const pingParams: Omit<GenerateContentParameters, 'model'> = {
+    contents: '请仅返回 JSON：{"status":"ok"}',
+    config: {
+      systemInstruction: '你是接口连通性检测服务，请仅输出 {"status":"ok"}。',
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          status: { type: Type.STRING },
         },
+        required: ['status'],
       },
+    },
+  };
+
+  let attemptedModel: string | undefined;
+
+  const runDeepSeekPing = async (target: 'deepseek-flash' | 'deepseek-v4-pro') => {
+    if (!isDeepSeekConfigured()) {
+      throw new Error(
+        '尚未配置 DEEPSEEK_API_KEY，请在环境变量中添加有效密钥后再测试 DeepSeek 通道。'
+      );
+    }
+    const baseUrl = (process.env.DEEPSEEK_BASE_URL || DEFAULT_DEEPSEEK_BASE_URL).trim();
+    const apiKey = process.env.DEEPSEEK_API_KEY!.trim();
+    const resolvedModel =
+      target === 'deepseek-v4-pro'
+        ? effectiveConfig.deepseekProModel
+        : effectiveConfig.deepseekFlashModel;
+    attemptedModel = resolvedModel;
+    await callOpenAIStyleEndpoint({
+      baseUrl,
+      apiKey,
+      model: resolvedModel,
+      systemInstruction: '你是接口连通性检测服务，请仅输出 {"status":"ok"}。',
+      userPrompt: '请仅返回 JSON：{"status":"ok"}',
+      useJsonFormat: true,
+      thinkingType: 'disabled',
+      providerLabel: `DeepSeek (${resolvedModel})`,
+      timeoutMs: pingTimeoutMs,
+      maxAttempts: 1,
     });
+    return { usedModel: resolvedModel, fallbackTriggered: false };
+  };
+
+  const runCompatPing = async () => {
+    const apiKey = process.env.OPENAI_COMPAT_API_KEY?.trim();
+    if (!apiKey) {
+      throw new Error(
+        '尚未配置 OPENAI_COMPAT_API_KEY，请在服务端环境变量中配置对应平台 API Key 后再测试。'
+      );
+    }
+    const preset = COMPAT_PROVIDER_PRESETS.find((p) => p.id === effectiveConfig.compatProviderId);
+    const providerName = preset && preset.id !== 'env' ? preset.label : '自定义兼容 API';
+    const compat = resolveEffectiveCompatEndpoint(effectiveConfig);
+    if (!compat) {
+      throw new Error(
+        `未填写模型 ID：请先在「${providerName}」中拉取或输入目标模型 ID 后再运行 Ping 测试。`
+      );
+    }
+    attemptedModel = `openai-compat:${compat.model}`;
+    await callOpenAIStyleEndpoint({
+      baseUrl: compat.baseUrl,
+      apiKey,
+      model: compat.model,
+      systemInstruction: '你是接口连通性检测服务，请仅输出 {"status":"ok"}。',
+      userPrompt: '请仅返回 JSON：{"status":"ok"}',
+      useJsonFormat: true,
+      providerLabel: compat.providerLabel,
+      timeoutMs: pingTimeoutMs,
+      maxAttempts: 1,
+    });
+    return { usedModel: `openai-compat:${compat.model}`, fallbackTriggered: false };
+  };
+
+  const runGeminiPing = async (modelName: string) => {
+    const geminiKey = process.env.GEMINI_API_KEY?.trim();
+    if (!geminiKey) {
+      throw new Error(
+        '尚未配置 GEMINI_API_KEY，请在服务端环境变量中添加有效密钥后再测试 Gemini 通道。'
+      );
+    }
+    attemptedModel = modelName;
+    await callGeminiModelWithRetry(modelName, pingParams, 1, pingTimeoutMs);
+    return { usedModel: modelName, fallbackTriggered: false };
+  };
+
+  try {
+    let pingResult: { usedModel: string; fallbackTriggered: boolean };
+
+    if (engineId === 'deepseek-flash' || engineId === 'deepseek-v4-pro') {
+      pingResult = await runDeepSeekPing(engineId);
+    } else if (engineId === 'openai-compat') {
+      pingResult = await runCompatPing();
+    } else if (engineId === 'gemini-3.1-flash-lite') {
+      pingResult = await runGeminiPing(FAST_GEMINI_MODEL);
+    } else if (engineId === 'gemini-4-hydrogen') {
+      pingResult = await runGeminiPing(PRIMARY_GEMINI_MODEL);
+    } else {
+      // auto mode ping
+      try {
+        pingResult = await runGeminiPing(PRIMARY_GEMINI_MODEL);
+      } catch (primaryErr) {
+        if (!effectiveConfig.enableAutoFailover) {
+          throw primaryErr;
+        }
+        try {
+          const fastRes = await runGeminiPing(FAST_GEMINI_MODEL);
+          pingResult = { ...fastRes, fallbackTriggered: true };
+        } catch (fastErr) {
+          if (isDeepSeekConfigured()) {
+            const dsRes = await runDeepSeekPing('deepseek-flash');
+            pingResult = { ...dsRes, fallbackTriggered: true };
+          } else if (resolveEffectiveCompatEndpoint(effectiveConfig)) {
+            const compatRes = await runCompatPing();
+            pingResult = { ...compatRes, fallbackTriggered: true };
+          } else {
+            throw fastErr;
+          }
+        }
+      }
+    }
+
     const latencyMs = Date.now() - started;
     return {
       ok: true,
       engineId,
-      usedModel: res.usedModel,
+      usedModel: pingResult.usedModel,
       latencyMs,
-      message: res.fallbackTriggered
-        ? `连通成功（已自动容灾切换至 ${res.usedModel}）`
-        : `连通正常，模型 ${res.usedModel} 响应成功`,
+      keyValid: true,
+      modelReachable: true,
+      isDraftTest,
+      message: pingResult.fallbackTriggered
+        ? `模型联通正常 · Key 有效（已自动容灾切换至 ${pingResult.usedModel}）`
+        : `模型 ${pingResult.usedModel} 联通正常 · Key 有效`,
       testedAt: new Date().toISOString(),
     };
   } catch (err) {
     const latencyMs = Date.now() - started;
-    const rawMsg = err instanceof Error ? err.message : '通道连通性检测失败';
+    const classified = classifyPingError(err);
     return {
       ok: false,
       engineId,
+      usedModel: attemptedModel,
       latencyMs,
-      message: rawMsg.slice(0, 180),
+      keyValid: classified.keyValid,
+      modelReachable: classified.modelReachable,
+      isDraftTest,
+      message: classified.message,
       testedAt: new Date().toISOString(),
     };
   }
@@ -741,6 +1131,21 @@ function getGenderContext(profile?: UserProfile) {
   };
 }
 
+function redactSensitivePII(input: string): string {
+  if (!input) return '';
+  return input
+    .replace(
+      /\b[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx]\b/g,
+      '[已脱敏证件号]'
+    )
+    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[已脱敏邮箱]')
+    .replace(/(?<!\d)1[3-9]\d{9}(?!\d)/g, '[已脱敏手机号]')
+    .replace(
+      /(微信(?:号)?|vx|wx|qq(?:号)?)\s*[:：是为]?\s*[A-Za-z0-9_-]{5,20}/gi,
+      '$1：[已脱敏联系方式]'
+    );
+}
+
 function formatUserProfilePrompt(profile: UserProfile): string {
   const g = getGenderContext(profile);
   const goalMap: Record<UserProfile['relationshipGoal'], string> = {
@@ -748,17 +1153,27 @@ function formatUserProfilePrompt(profile: UserProfile): string {
     gamer_girlfriend: `找到同样喜欢游戏或尊重爱好的${g.partnerLabel}，建立互惠好感并脱单`,
     serious_marriage: `以找到${g.partnerLabel}并迈向稳定长期关系甚至步入婚姻为目标`,
   };
+  const safeNickname = redactSensitivePII(profile.nickname || '').trim() || '学员';
+  const safeCity = redactSensitivePII(profile.city || '').trim();
+  const safeOccupation = redactSensitivePII(profile.occupation || '').trim();
+  const safeAge = typeof profile.age === 'number' && profile.age > 0 ? `${profile.age}岁` : '';
+  const basicMeta = [safeAge, safeCity, safeOccupation].filter(Boolean).join('，');
+  const safeIdeal = redactSensitivePII(profile.idealPartnerTraits || '').trim();
+  const safeBackground = redactSensitivePII(profile.additionalBackground || '').trim();
+
   return [
     `性别与演练版本：${g.userGenderLabel}（${g.editionLabel}，模拟演练对象为${g.targetRole}）`,
-    `昵称：${profile.nickname || '学员'}（${profile.age || 25}岁，${profile.city || '一线城市'}，${profile.occupation || '自由职业'}）`,
+    basicMeta ? `昵称：${safeNickname}（${basicMeta}）` : `昵称：${safeNickname}（个人城市/职业已匿名）`,
     `MBTI：${profile.mbti || '未填'}；沟通主观自评：${profile.selfScore ?? 60}/100`,
-    `常玩游戏：${(profile.favoriteGames ?? []).join('、') || '暂无'}（每周游戏时间：${profile.gamingHoursPerWeek || '10-15小时'}）`,
-    `游戏外爱好：${(profile.otherHobbies ?? []).join('、') || '暂无'}`,
-    `性格特点：${(profile.socialTraits ?? []).join('、') || '暂无'}`,
-    `主要沟通痛点：${(profile.painPoints ?? []).join('、') || '暂无'}`,
-    `理想伴侣画像：${profile.idealPartnerTraits || '真诚合拍、尊重彼此爱好'}`,
+    `常玩游戏：${(profile.favoriteGames ?? []).map((v) => redactSensitivePII(v)).join('、') || '暂无'}${
+      profile.gamingHoursPerWeek ? `（每周游戏时间：${redactSensitivePII(profile.gamingHoursPerWeek)}）` : ''
+    }`,
+    `游戏外爱好：${(profile.otherHobbies ?? []).map((v) => redactSensitivePII(v)).join('、') || '暂无'}`,
+    `性格特点：${(profile.socialTraits ?? []).map((v) => redactSensitivePII(v)).join('、') || '暂无'}`,
+    `主要沟通痛点：${(profile.painPoints ?? []).map((v) => redactSensitivePII(v)).join('、') || '暂无'}`,
+    `理想伴侣画像：${safeIdeal || '真诚合拍、尊重彼此爱好'}`,
     `当前情感目标：${goalMap[profile.relationshipGoal] || goalMap.gamer_girlfriend}`,
-    profile.additionalBackground ? `补充背景：${profile.additionalBackground}` : '',
+    safeBackground ? `补充背景：${safeBackground}` : '',
   ]
     .filter(Boolean)
     .join('\n');
@@ -795,17 +1210,29 @@ function extractJsonBlock(rawText: string): string {
 export async function diagnoseUserProfile(
   profile: UserProfile,
   intelItems: WebIntelItem[],
-  apiEngine: ApiEngineId = 'auto'
+  apiEngine: ApiEngineId = 'auto',
+  customHobbyKnowledge?: HobbyKnowledgeEntry[]
 ): Promise<{ diagnosis: ProfileDiagnosis; usedModel: string; fallbackTriggered: boolean }> {
   const skillContext = loadProfileSkillContext();
   const intel = formatIntelContext(intelItems);
   const g = getGenderContext(profile);
+  const verifiedHobbyContext = await buildVerifiedHobbyContext({
+    personaGames: [],
+    personaInterests: [],
+    userGames: profile.favoriteGames ?? [],
+    userInterests: profile.otherHobbies ?? [],
+    customKnowledgeEntries: customHobbyKnowledge,
+    enableLiveLookup: true,
+    liveResearchFn: createLiveHobbyResearcher(apiEngine),
+  });
 
   const { rawText, usedModel, fallbackTriggered } = await generateWithEngine(apiEngine, {
-    contents: `请根据以下${g.userRole}（${g.editionLabel}）的完整背景档案，结合 goutoujunshi（狗头军师）基础学习包与最新联网情报，生成一份温暖、清醒、可执行的个性化异性沟通诊断与脱单成长路线图。
+    contents: `请根据以下${g.userRole}（${g.editionLabel}）的完整背景档案，结合 goutoujunshi（狗头军师）基础学习包、已核验游戏与兴趣知识库及最新联网情报，生成一份温暖、清醒、可执行的个性化异性沟通诊断与脱单成长路线图（提及任何游戏或兴趣玩法与玩家用词时必须准确无幻觉）。
 
 【用户档案】
 ${formatUserProfilePrompt(profile)}
+
+${verifiedHobbyContext}
 
 【已联网学习的时效情报】
 ${intel.text}
@@ -909,6 +1336,8 @@ export async function runSimulationTurn(params: {
     coachingTip: string;
   } | null;
   toneStyle?: ToneStyleId;
+  difficultyBoost?: boolean;
+  customHobbyKnowledge?: HobbyKnowledgeEntry[];
 }): Promise<{
   personaReply: string;
   innerThought: string;
@@ -927,6 +1356,7 @@ export async function runSimulationTurn(params: {
   const g = getGenderContext(params.userProfile);
   const toneOption = getToneStyleOption(params.toneStyle);
   const hasCustomTone = toneOption.id !== 'default' && Boolean(toneOption.promptDirective);
+  const isDifficultyBoosted = Boolean(params.difficultyBoost);
 
   const historyText = params.history
     .slice(-14)
@@ -941,9 +1371,12 @@ export async function runSimulationTurn(params: {
     personaGames: params.persona.favoriteGames,
     personaInterests: params.persona.otherInterests,
     userGames: params.userProfile.favoriteGames,
+    userInterests: params.userProfile.otherHobbies,
     userMessage: params.userMessage,
     historySnippet: historyText.slice(-600),
+    customKnowledgeEntries: params.customHobbyKnowledge,
     enableLiveLookup: true,
+    liveResearchFn: createLiveHobbyResearcher(params.apiEngine),
   });
 
   const prompt = `【当前训练阶段（${g.editionLabel}）】
@@ -958,6 +1391,15 @@ ${
 ${
   params.activeScript
     ? `\n【当前沉浸式情景剧本】\n剧本名称：${params.activeScript.title}\n所处场景：${params.activeScript.location}\n氛围设定：${params.activeScript.atmosphere}\n剧本演练重点：${params.activeScript.coachingTip}\n（请全程保持在该情景剧本的时间、地点与氛围细节中对话，不要跳戏；军师点评也请结合该情景剧本的演练重点展开。）`
+    : ''
+}
+${
+  isDifficultyBoosted
+    ? `\n【难度增强模式已开启：高防御与高挑战模拟（最高优先级）】
+- 心理防线与挑剔度显著提升：${params.persona.name}此刻保持明显的警惕感、慢热防备与个人边界，绝不会因为普通寒暄、套路赞美或常规提问就轻易热情配合。
+- 更具挑战性的真实反馈：面对平庸、查户口、讨好、说教、自嗨或推进过快的回复，请给出明显偏短、冷淡、反问试探、轻怼或委婉设限的防御性回应（例如反问对方用意、顺势抛回小考验、或短暂冷处理），真实考验学员的松弛感、情绪稳定性与破冰功力。
+- 更严格的好感度判定：只有当学员真正展现高情商、不卑不亢、情绪精准共鸣或极具辨识度的幽默与分寸感时，才允许给予小幅至中幅加分（通常 +2 ~ +6，极佳可至 +8）；平淡无聊或略带压迫感可给 0 或小幅扣分，踩雷则果断给 -5 ~ -12。
+- 狗头军师复盘也须针对「难度增强」高防御场景，指出学员是如何化解（或意外触发）对方心理防线的，并给出更稳健、低需求感、不卑不亢的破防示范。`
     : ''
 }
 ${
@@ -978,7 +1420,7 @@ ${formatUserProfilePrompt(params.userProfile)}
 加分项：${params.persona.turnOns.join('；')}
 扣分项/雷区：${params.persona.turnOffs.join('；')}
 关系期待：${params.persona.relationshipExpectation}
-难度定位：${params.persona.difficulty}
+难度定位：${params.persona.difficulty}${isDifficultyBoosted ? '（已叠加「难度增强」高防御挑战）' : ''}
 
 【对话历史】
 ${historyText}
@@ -995,7 +1437,7 @@ ${intel.text}
 ${contextText}
 
 请同时完成两项任务并严格输出 JSON：
-1. 严格代入${g.targetRole}角色“${params.persona.name}”${hasCustomTone ? `并以鲜明的「${toneOption.label}」语调风格` : ''}发回下一条真实微信消息。
+1. 严格代入${g.targetRole}角色“${params.persona.name}”${hasCustomTone ? `并以鲜明的「${toneOption.label}」语调风格` : ''}${isDifficultyBoosted ? '，在「难度增强」高防御、高挑战状态下' : ''}发回下一条真实微信消息。
 【真人感与去 AI 味铁律（必须严格遵守）】
 - 严禁 AI 客服腔与万能附和模板：禁止说“听起来很不错呀”“确实如此”“我非常理解你的感受”“那太好了”“你真是个很有趣的人”“我们可以一起探索”等空洞套话。
 - 拒绝机械“先夸一句+必加反问”公式：真实微信聊天不需要每条都以问号结尾，也不用逐条回复用户说的每句话；可以只抓最戳自己的一点接话、轻吐槽、自嘲或分享自己的小近况。
@@ -1010,7 +1452,7 @@ ${contextText}
       contents: prompt,
       config: {
         temperature: 0.85,
-        systemInstruction: `你同时驱动两个独立模块：(A) 高度拟真的${g.targetRole}同好微信聊天对象（不是AI助手！严禁客服腔、严禁千人一面、严禁每轮机械反问，必须严格按角色独有语言习惯、标点节奏、情绪脾气与边界感发言${hasCustomTone ? `，当前叠加「${toneOption.label}」语调强化` : ''}）；(B) 基于开源 goutoujunshi 技能包的实时恋爱沟通教练（当前为${g.editionLabel}），拒绝PUA操控与油腻话术，强调真诚、互惠、情绪价值、松弛感与可退出的主动推进。`,
+        systemInstruction: `你同时驱动两个独立模块：(A) 高度拟真的${g.targetRole}同好微信聊天对象（不是AI助手！严禁客服腔、严禁千人一面、严禁每轮机械反问，必须严格按角色独有语言习惯、标点节奏、情绪脾气与边界感发言${hasCustomTone ? `，当前叠加「${toneOption.label}」语调强化` : ''}${isDifficultyBoosted ? '；当前已开启「难度增强」模式，对方防备心更重、回复更具防御性与挑战性，不轻易给正向反馈，敢于直接设限、轻怼或抛回小考验' : ''}）；(B) 基于开源 goutoujunshi 技能包的实时恋爱沟通教练（当前为${g.editionLabel}），拒绝PUA操控与油腻话术，强调真诚、互惠、情绪价值、松弛感与可退出的主动推进。`,
         responseMimeType: 'application/json',
         responseSchema: {
           type: Type.OBJECT,
@@ -1167,6 +1609,8 @@ export async function generateReplyAssist(params: {
   intelItems: WebIntelItem[];
   apiEngine?: ApiEngineId;
   toneStyle?: ToneStyleId;
+  difficultyBoost?: boolean;
+  customHobbyKnowledge?: HobbyKnowledgeEntry[];
 }): Promise<{
   primaryStrategy: string;
   options: ReplyOption[];
@@ -1181,6 +1625,7 @@ export async function generateReplyAssist(params: {
   const g = getGenderContext(params.userProfile);
   const toneOption = getToneStyleOption(params.toneStyle);
   const hasCustomTone = toneOption.id !== 'default' && Boolean(toneOption.promptDirective);
+  const isDifficultyBoosted = Boolean(params.difficultyBoost);
 
   const historyText = params.history
     .slice(-10)
@@ -1197,9 +1642,12 @@ export async function generateReplyAssist(params: {
     personaGames: params.persona.favoriteGames,
     personaInterests: params.persona.otherInterests,
     userGames: params.userProfile.favoriteGames,
+    userInterests: params.userProfile.otherHobbies,
     userMessage: params.draftHint || historyText.slice(-300),
     historySnippet: historyText.slice(-500),
+    customKnowledgeEntries: params.customHobbyKnowledge,
     enableLiveLookup: true,
+    liveResearchFn: createLiveHobbyResearcher(params.apiEngine),
   });
 
   const { rawText, usedModel, fallbackTriggered } = await generateWithEngine(
@@ -1212,6 +1660,7 @@ ${formatUserProfilePrompt(params.userProfile)}
 【对方画像（${g.targetRole}）】
 ${params.persona.name}（${params.persona.mbti}，喜欢：${params.persona.favoriteGames.join('、')}，${params.persona.communicationStyle}）
 ${hasCustomTone ? `【当前演练对方语调风格】${toneOption.label}（${toneOption.shortDesc}）—— 请让生成的话术更贴合与该语调风格对象互动的节奏。` : ''}
+${isDifficultyBoosted ? '【当前已开启「难度增强」高防御挑战】对方防备心更重且更易设限，请务必给出低需求感、不卑不亢、尊重边界、不易触发防御的高质感回复。' : ''}
 
 【当前聊天记录】
 ${historyText}
@@ -1271,6 +1720,210 @@ ${contextText}
   };
 }
 
+export async function generateSmartIcebreakers(params: {
+  userProfile: UserProfile;
+  persona: Persona;
+  stageId: TrainingStageId;
+  stageName: string;
+  openingContext?: string;
+  openingMessage?: string;
+  activeScript?: {
+    title: string;
+    location: string;
+    atmosphere: string;
+    coachingTip: string;
+  } | null;
+  intelItems: WebIntelItem[];
+  apiEngine?: ApiEngineId;
+  toneStyle?: ToneStyleId;
+  previousOpeners?: string[];
+  difficultyBoost?: boolean;
+  customHobbyKnowledge?: HobbyKnowledgeEntry[];
+}): Promise<{
+  suggestions: SmartIcebreakerSuggestion[];
+  matchedGames: string[];
+  usedIntelTopics: string[];
+  usedModel: string;
+  fallbackTriggered: boolean;
+}> {
+  const { contextText } = loadStageSkillContext('icebreaker', [
+    'references/practical/实战话术编排器：从一句回复到后续分支.md',
+  ]);
+
+  const enabledIntel = params.intelItems.filter((item) => item.enabledInTraining);
+  const effectiveIntelList = (enabledIntel.length > 0 ? enabledIntel : params.intelItems).slice(
+    0,
+    6
+  );
+  const intel =
+    effectiveIntelList.length > 0
+      ? {
+          titles: effectiveIntelList.map((i) => i.topic),
+          text: effectiveIntelList
+            .map(
+              (item, idx) =>
+                `[情报库 ${idx + 1}: ${item.topic} (${item.category})]\n摘要：${item.summary}\n要点：${item.keyTakeaways.join('；')}\n破冰切入参考：${item.conversationHooks.join('；')}\n避坑提醒：${item.avoidMistakes.join('；')}`
+            )
+            .join('\n\n'),
+        }
+      : {
+          titles: [] as string[],
+          text: '情报库暂无已收录条目，请严格结合对方和学员的真实游戏爱好与当前场景生成自然开场。',
+        };
+
+  const g = getGenderContext(params.userProfile);
+  const toneOption = getToneStyleOption(params.toneStyle);
+  const hasCustomTone = toneOption.id !== 'default' && Boolean(toneOption.promptDirective);
+  const isDifficultyBoosted = Boolean(params.difficultyBoost);
+
+  const personaGames = params.persona.favoriteGames ?? [];
+  const userGames = params.userProfile.favoriteGames ?? [];
+  const sharedGames = personaGames.filter((pg) =>
+    userGames.some((ug) => ug.trim().toLowerCase() === pg.trim().toLowerCase())
+  );
+  const matchedGames =
+    sharedGames.length > 0
+      ? sharedGames.slice(0, 3)
+      : personaGames.slice(0, 3);
+
+  const verifiedHobbyContext = await buildVerifiedHobbyContext({
+    personaGames,
+    personaInterests: params.persona.otherInterests,
+    userGames,
+    userInterests: params.userProfile.otherHobbies,
+    userMessage: [params.openingContext, params.openingMessage, personaGames.join(' ')]
+      .filter(Boolean)
+      .join(' '),
+    historySnippet: params.openingMessage || '',
+    customKnowledgeEntries: params.customHobbyKnowledge,
+    enableLiveLookup: true,
+    liveResearchFn: createLiveHobbyResearcher(params.apiEngine),
+  });
+
+  const previousOpenersHint =
+    params.previousOpeners && params.previousOpeners.length > 0
+      ? `\n【已展示过的话术（本次请务必换全新切入角度，不要重复）】\n${params.previousOpeners
+          .slice(0, 6)
+          .map((line, i) => `${i + 1}. ${line}`)
+          .join('\n')}`
+      : '';
+
+  const { rawText, usedModel, fallbackTriggered } = await generateWithEngine(
+    params.apiEngine || 'auto',
+    {
+      contents: `当前演练冷启动阶段（${g.editionLabel}）：${params.stageName}
+
+【学员档案】
+${formatUserProfilePrompt(params.userProfile)}
+
+【选定模拟对象（${g.targetRole}）】
+姓名：${params.persona.name}（${params.persona.age}岁，${params.persona.city}，${params.persona.occupation}，MBTI：${params.persona.mbti}，难度：${params.persona.difficulty}${isDifficultyBoosted ? ' · 已开启难度增强高防御挑战' : ''}）
+常玩游戏：${personaGames.join('、') || '暂无'}
+其他兴趣：${(params.persona.otherInterests ?? []).join('、') || '暂无'}
+性格特征：${params.persona.personalitySummary}
+沟通风格：${params.persona.communicationStyle}
+加分点：${(params.persona.turnOns ?? []).join('；')}
+高频雷区：${(params.persona.turnOffs ?? []).join('；')}
+${sharedGames.length > 0 ? `双方共同游戏：${sharedGames.join('、')}` : '双方共同游戏：暂无完全重合，请以对方常玩游戏或跨游戏同好体验切入'}
+${hasCustomTone ? `【当前演练对方语调风格】${toneOption.label}（${toneOption.shortDesc}）` : ''}
+${isDifficultyBoosted ? '【难度增强提示】对方当前处于高防御、高挑剔状态，请避免套路赞美与强行拉近距离，三条破冰语须克制松弛、言之有物、留有舒适退出空间。' : ''}
+
+【当前冷启动场景】
+${params.activeScript ? `剧本：${params.activeScript.title}（${params.activeScript.location}，氛围：${params.activeScript.atmosphere}；提示：${params.activeScript.coachingTip}）\n` : ''}${params.openingContext ? `场景背景：${params.openingContext}\n` : ''}${params.openingMessage ? `${params.persona.name}刚发来的开场消息：「${params.openingMessage}」` : '尚未发出第一条消息，需要学员主动破冰打招呼。'}
+
+${verifiedHobbyContext}
+
+【现有情报库参考（优先将其中契合的破冰切入点、游戏热点或避坑原则自然融入话术，不生硬照抄）】
+${intel.text}
+
+【goutoujunshi 破冰方法论参考】
+${contextText}
+${previousOpenersHint}
+
+请为学员生成恰好 3 条基于游戏爱好的个性化破冰打招呼话术，满足以下严格要求：
+1. 三条话术必须各有清晰且不同的切入角度（例如：「同好共鸣」、「轻松趣梗」、「低压力互动」），每条 18–48 字左右，像真人在微信/同好群私聊里的随手打招呼。
+2. 每条话术都必须紧扣 ${params.persona.name} 的具体游戏爱好（优先共同游戏或对方常玩游戏），并自然呼应当前开场消息/场景，避开对方的全部雷区（${(params.persona.turnOffs ?? []).join('、')}）。
+3. 如果上方【现有情报库参考】中有可用情报条目，请至少在 1–2 条话术中自然融入情报库里的游戏热点、话题钩子或高情商沟通思路，并在 citedIntelTopic 中填写真实引用的情报标题（未直接引用则留空字符串）。
+4. 严禁油腻土味情话、严禁查户口连环追问、严禁编造不存在的游戏机制或版本内容。`,
+      config: {
+        systemInstruction: `你是狗头军师的冷启动破冰顾问。专门根据选定对象的游戏画像和现有情报库，为${g.userCasual}生成三条自然、轻松、有游戏同好默契、可一键发送的破冰打招呼话术。拒绝套路和爹味说教，所有游戏内容必须真实准确。`,
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            suggestions: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  angleLabel: {
+                    type: Type.STRING,
+                    description: '4-6字切入角度标签，如：同好共鸣、轻松趣梗、热点互动',
+                  },
+                  gameHook: {
+                    type: Type.STRING,
+                    description: '本条话术关联的具体游戏或同好锚点，12字以内，如：《双影奇境》双人配合',
+                  },
+                  text: {
+                    type: Type.STRING,
+                    description: '可直接发送的个性化游戏破冰打招呼话术，自然口语化',
+                  },
+                  whyItFits: {
+                    type: Type.STRING,
+                    description: '一句简短说明（28字以内），解释为何契合该对象的性格或情报要点',
+                  },
+                  citedIntelTopic: {
+                    type: Type.STRING,
+                    description: '若融合了情报库某条情报，填写该情报完整标题；否则填空字符串',
+                  },
+                },
+                required: ['angleLabel', 'gameHook', 'text', 'whyItFits', 'citedIntelTopic'],
+              },
+            },
+          },
+          required: ['suggestions'],
+        },
+      },
+    }
+  );
+
+  const parsed = JSON.parse(extractJsonBlock(rawText)) as {
+    suggestions?: SmartIcebreakerSuggestion[];
+  };
+
+  const validTitleSet = new Set(intel.titles);
+  const cleanedSuggestions = (Array.isArray(parsed.suggestions) ? parsed.suggestions : [])
+    .filter((item) => item && typeof item.text === 'string' && item.text.trim().length > 0)
+    .slice(0, 3)
+    .map((item, idx) => {
+      const rawCited = typeof item.citedIntelTopic === 'string' ? item.citedIntelTopic.trim() : '';
+      const matchedCited =
+        rawCited && validTitleSet.has(rawCited)
+          ? rawCited
+          : intel.titles.find((t) => rawCited && (t.includes(rawCited) || rawCited.includes(t))) ||
+            undefined;
+      return {
+        angleLabel: item.angleLabel?.trim() || ['同好共鸣', '轻松趣梗', '低压力互动'][idx] || '个性破冰',
+        gameHook: item.gameHook?.trim() || (matchedGames[0] ? `《${matchedGames[0]}》` : '游戏同好'),
+        text: item.text.trim(),
+        whyItFits: item.whyItFits?.trim() || `贴合 ${params.persona.name} 的游戏偏好与交流节奏`,
+        citedIntelTopic: matchedCited,
+      };
+    });
+
+  if (cleanedSuggestions.length === 0) {
+    throw new Error('模型未能返回有效的破冰推荐话术，请点击重试。');
+  }
+
+  return {
+    suggestions: cleanedSuggestions,
+    matchedGames,
+    usedIntelTopics: intel.titles,
+    usedModel,
+    fallbackTriggered,
+  };
+}
+
 export async function generateSessionDebrief(params: {
   userProfile: UserProfile;
   persona: Persona;
@@ -1280,6 +1933,7 @@ export async function generateSessionDebrief(params: {
   history: ChatMessage[];
   notes?: { category: string; content: string; turnIndex: number }[];
   apiEngine?: ApiEngineId;
+  difficultyBoost?: boolean;
 }): Promise<{ debrief: SessionDebrief; usedModel: string; fallbackTriggered: boolean }> {
   const userTurns = params.history.filter((m) => m.role === 'user').length;
   const transcript = params.history
@@ -1312,7 +1966,7 @@ export async function generateSessionDebrief(params: {
 注意：不要只停留在打分或笼统夸奖/批评，必须结合具体发言原话、对方心理反应与真实对话节奏，拆解亮点、痛点（并给出同语境更优改写）以及能立刻落地的针对性实操建议。
 
 演练对象：${params.persona.name}（${params.persona.age}岁，${params.persona.occupation}，${params.persona.mbti}，性格：${params.persona.personalitySummary}）
-演练阶段：${params.stageName}${params.scenarioTitle ? `\n情景剧本：${params.scenarioTitle}` : ''}
+演练阶段：${params.stageName}${params.scenarioTitle ? `\n情景剧本：${params.scenarioTitle}` : ''}${params.difficultyBoost ? '\n挑战模式：已开启「难度增强」（对方更具防御性与挑战性，请重点点评学员抗压破防与边界拿捏表现）' : ''}
 用户互动轮次：${userTurns} 轮
 最终好感度参考：${params.finalAffinity}/100（仅作趋势参考，请把重点放在沟通质量与关系推进分析上）
 ${notesContext}
@@ -1661,6 +2315,282 @@ ${gameContext}
     }
     throw geminiErr;
   }
+}
+
+const VALID_HOBBY_MODE_TYPES: HobbyKnowledgeModeType[] = [
+  '单机/非对抗',
+  '双人/多人合作',
+  '竞技对战/排位',
+  'MMO/大型多人',
+  '抽卡/开放世界/二游',
+  '派对/推理/桌游',
+  '生活兴趣',
+];
+
+function sanitizeModeType(raw: unknown, category: 'game' | 'hobby'): HobbyKnowledgeModeType {
+  if (typeof raw === 'string' && VALID_HOBBY_MODE_TYPES.includes(raw as HobbyKnowledgeModeType)) {
+    return raw as HobbyKnowledgeModeType;
+  }
+  return category === 'hobby' ? '生活兴趣' : '单机/非对抗';
+}
+
+async function researchSingleHobbyEntryLive(params: {
+  topicName: string;
+  category: 'game' | 'hobby';
+  apiEngine?: ApiEngineId;
+}): Promise<{
+  entry: HobbyKnowledgeEntry;
+  usedModel: string;
+  fallbackTriggered: boolean;
+}> {
+  const cleanName = params.topicName.trim().slice(0, 36);
+  const requestedEngine: ApiEngineId = params.apiEngine || 'auto';
+  const useDirectWebFetchWithDeepSeek =
+    requestedEngine === 'deepseek-flash' ||
+    requestedEngine === 'deepseek-v4-pro' ||
+    requestedEngine === 'openai-compat';
+
+  const categoryLabel = params.category === 'game' ? '游戏作品' : '生活兴趣/爱好领域';
+
+  const buildPromptBody = (searchDigest?: string) => `${
+    searchDigest
+      ? `以下是实时联网搜索获取的关于“${cleanName}”（${categoryLabel}）的真实参考资料：\n\n${searchDigest}\n\n请严格基于以上真实资料进行整理（严禁凭空编造）：`
+      : `请立即使用 Google Search 联网核查关于“${cleanName}”（${categoryLabel}）的真实准确资料与玩家/同好圈内常用交流用词（黑话、术语、梗）。`
+  }
+
+请严格核实以下信息，防止聊天模拟中出现事实错误或幻觉：
+1. 基础概念（coreConcept）：这是什么游戏/兴趣？核心玩法模式或体验本质是什么？明确区分单机/合作/PVP排位/二游/桌游或生活爱好。
+2. 玩家/同好交流用词（playerSlang）：5-8个真实玩家或同好之间高频使用的黑话、术语、简称或经典梗（每条附极简括号释义，确保真实存在，绝不生造词）。
+3. 核心事实（verifiedFacts）：2-3句准确的关键背景、代表元素、常见机制/角色/流派/器材或场景细节。
+4. 严禁混淆的雷区（avoidMistakes）：1-2句明确指出容易张冠李戴的错误说法（例如单机不能说排位、某游戏不要和竞品混淆等）。
+
+只输出严格合法的 JSON 对象（不要输出 JSON 以外的文字）：
+{
+  "canonicalName": "${cleanName}",
+  "aliases": ["常见简称或英文名（2-5个，不含空项）"],
+  "modeType": "${params.category === 'hobby' ? '生活兴趣' : '单机/非对抗 | 双人/多人合作 | 竞技对战/排位 | MMO/大型多人 | 抽卡/开放世界/二游 | 派对/推理/桌游（六选一）'}",
+  "coreConcept": "2句以内清晰准确的基础概念说明",
+  "playerSlang": ["术语1（简短释义）", "术语2（简短释义）", "术语3（简短释义）", "术语4（简短释义）", "术语5（简短释义）"],
+  "verifiedFacts": "2-3句经联网核验的关键事实细节",
+  "avoidMistakes": "1-2句严禁混淆或编造的避坑提醒"
+}`;
+
+  const parseEntryFromRaw = (
+    rawText: string,
+    sources: WebIntelSource[]
+  ): HobbyKnowledgeEntry => {
+    let parsed: Partial<HobbyKnowledgeEntry> = {};
+    try {
+      parsed = JSON.parse(extractJsonBlock(rawText)) as Partial<HobbyKnowledgeEntry>;
+    } catch {
+      parsed = {};
+    }
+
+    const aliases = Array.isArray(parsed.aliases)
+      ? parsed.aliases.filter((s): s is string => typeof s === 'string' && s.trim().length > 0).map((s) => s.trim()).slice(0, 6)
+      : [];
+    if (!aliases.some((a) => a.toLowerCase() === cleanName.toLowerCase())) {
+      aliases.unshift(cleanName);
+    }
+
+    const playerSlang = Array.isArray(parsed.playerSlang)
+      ? parsed.playerSlang.filter((s): s is string => typeof s === 'string' && s.trim().length > 0).map((s) => s.trim()).slice(0, 8)
+      : [];
+
+    return {
+      canonicalName:
+        typeof parsed.canonicalName === 'string' && parsed.canonicalName.trim()
+          ? parsed.canonicalName.trim().slice(0, 36)
+          : cleanName,
+      aliases,
+      category: params.category,
+      modeType: sanitizeModeType(parsed.modeType, params.category),
+      coreConcept:
+        typeof parsed.coreConcept === 'string' && parsed.coreConcept.trim()
+          ? parsed.coreConcept.trim()
+          : `关于「${cleanName}」的联网核验兴趣词条，聊天时请围绕真实体验交流。`,
+      playerSlang:
+        playerSlang.length > 0
+          ? playerSlang
+          : ['同好交流（围绕真实游玩/体验细节沟通，不硬编生僻黑话）'],
+      verifiedFacts:
+        typeof parsed.verifiedFacts === 'string' && parsed.verifiedFacts.trim()
+          ? parsed.verifiedFacts.trim()
+          : `已对「${cleanName}」执行联网核查，建议围绕核心玩法与真实感受展开对话。`,
+      avoidMistakes:
+        typeof parsed.avoidMistakes === 'string' && parsed.avoidMistakes.trim()
+          ? parsed.avoidMistakes.trim()
+          : '严禁编造未经确认的玩法模式、角色设定或虚假更新内容。',
+      source: 'web_synced',
+      sources: sources.slice(0, 5),
+      updatedAt: new Date().toISOString(),
+    };
+  };
+
+  const runDirectWebSearchSynthesis = async (
+    targetEngine: 'deepseek-flash' | 'deepseek-v4-pro' | 'openai-compat',
+    fallbackTriggered: boolean
+  ) => {
+    const webResults = await fetchLiveHobbyReferenceDocs(cleanName, params.category);
+    const searchDigest =
+      webResults.length > 0
+        ? webResults
+            .map(
+              (item, idx) =>
+                `[网页 ${idx + 1}] 标题：${item.title}\n摘要：${item.snippet}\n链接：${item.uri}`
+            )
+            .join('\n\n')
+        : `（网页摘要较少，请严格依据“${cleanName}”客观公开的真实常识整理，严禁虚构不存在的机制或黑话）`;
+
+    const result = await generateWithEngine(targetEngine, {
+      contents: buildPromptBody(searchDigest),
+      config: {
+        systemInstruction:
+          '你是严谨的游戏与兴趣领域事实核查专家。请基于实时搜索资料提炼准确的基础概念、玩家/同好圈内真实用词与防幻觉避坑要点，只输出严格合法 JSON。',
+      },
+    });
+
+    const sources: WebIntelSource[] = webResults.map((r) => ({ title: r.title, uri: r.uri }));
+    const entry = parseEntryFromRaw(result.rawText, sources);
+    return { entry, usedModel: result.usedModel, fallbackTriggered };
+  };
+
+  if (useDirectWebFetchWithDeepSeek) {
+    return runDirectWebSearchSynthesis(requestedEngine, false);
+  }
+
+  try {
+    const { response, rawText, usedModel, fallbackTriggered } = await generateWithEngine(
+      requestedEngine,
+      {
+        contents: buildPromptBody(),
+        config: {
+          tools: [{ googleSearch: {} }],
+          systemInstruction:
+            '你是严谨的游戏与兴趣领域事实核查专家。必须先通过 Google Search 联网核查该游戏或兴趣爱好的真实核心玩法/概念以及中文玩家/同好圈内高频交流用词，绝不编造虚假设定或黑话。只输出严格合法的 JSON 对象。',
+        },
+      },
+      { requireWebSearch: true }
+    );
+
+    const rawChunks = response?.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
+    const sourceMap = new Map<string, WebIntelSource>();
+    for (const chunk of rawChunks) {
+      if (chunk.web?.uri) {
+        sourceMap.set(chunk.web.uri, {
+          title: chunk.web.title || chunk.web.uri,
+          uri: chunk.web.uri,
+        });
+      }
+    }
+    const sources = Array.from(sourceMap.values()).slice(0, 5);
+    const entry = parseEntryFromRaw(rawText, sources);
+    return { entry, usedModel, fallbackTriggered };
+  } catch (geminiErr) {
+    if (requestedEngine === 'auto' && isFailoverEligibleError(geminiErr) && isDeepSeekConfigured()) {
+      return runDirectWebSearchSynthesis('deepseek-flash', true);
+    }
+    throw geminiErr;
+  }
+}
+
+export async function syncHobbyKnowledgeLive(params: {
+  topics: Array<{ name: string; category: 'game' | 'hobby' }>;
+  apiEngine?: ApiEngineId;
+  forceRefresh?: boolean;
+}): Promise<HobbyKnowledgeSyncResult> {
+  const entries: HobbyKnowledgeEntry[] = [];
+  const newlySynced: string[] = [];
+  const alreadyCovered: string[] = [];
+  const failedTopics: string[] = [];
+  let usedModel: string | undefined;
+  let fallbackTriggered = false;
+
+  const uniqueTopics: Array<{ name: string; category: 'game' | 'hobby' }> = [];
+  const seen = new Set<string>();
+  for (const t of params.topics ?? []) {
+    const clean = typeof t?.name === 'string' ? t.name.trim().slice(0, 36) : '';
+    if (!clean || clean.length < 2) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    uniqueTopics.push({
+      name: clean,
+      category: t.category === 'hobby' ? 'hobby' : 'game',
+    });
+  }
+
+  const toResearch: Array<{ name: string; category: 'game' | 'hobby' }> = [];
+  for (const t of uniqueTopics.slice(0, 8)) {
+    const builtIn = findBuiltInHobbyEntry(t.name);
+    if (builtIn) {
+      entries.push(builtIn);
+      alreadyCovered.push(t.name);
+      continue;
+    }
+    if (!params.forceRefresh) {
+      const existingSynced = findSyncedHobbyEntry(t.name);
+      if (existingSynced) {
+        entries.push(existingSynced);
+        alreadyCovered.push(t.name);
+        continue;
+      }
+    }
+    toResearch.push(t);
+  }
+
+  if (toResearch.length > 0) {
+    const results = await Promise.allSettled(
+      toResearch.map((t) =>
+        researchSingleHobbyEntryLive({
+          topicName: t.name,
+          category: t.category,
+          apiEngine: params.apiEngine,
+        })
+      )
+    );
+
+    const freshEntries: HobbyKnowledgeEntry[] = [];
+    results.forEach((res, idx) => {
+      const topic = toResearch[idx];
+      if (res.status === 'fulfilled') {
+        freshEntries.push(res.value.entry);
+        entries.push(res.value.entry);
+        newlySynced.push(topic.name);
+        usedModel = res.value.usedModel;
+        if (res.value.fallbackTriggered) fallbackTriggered = true;
+      } else {
+        failedTopics.push(topic.name);
+      }
+    });
+
+    if (freshEntries.length > 0) {
+      upsertSyncedHobbyEntries(freshEntries);
+    }
+  }
+
+  return {
+    entries,
+    newlySynced,
+    alreadyCovered,
+    failedTopics,
+    usedModel,
+    fallbackTriggered,
+  };
+}
+
+function createLiveHobbyResearcher(apiEngine?: ApiEngineId) {
+  return async (
+    topics: Array<{ name: string; category: 'game' | 'hobby' }>
+  ): Promise<HobbyKnowledgeEntry[]> => {
+    if (!topics.length) return [];
+    const result = await syncHobbyKnowledgeLive({
+      topics,
+      apiEngine: apiEngine || 'auto',
+      forceRefresh: false,
+    });
+    return result.entries.filter((e) => e.source === 'web_synced');
+  };
 }
 
 const RANDOM_MBTI_POOL = [
@@ -2064,6 +2994,7 @@ export async function generateRandomScenario(params: {
   previousOpening?: string;
   intelItems: WebIntelItem[];
   apiEngine?: ApiEngineId;
+  customHobbyKnowledge?: HobbyKnowledgeEntry[];
 }): Promise<{
   persona?: Persona;
   stageId: TrainingStageId;
@@ -2109,7 +3040,10 @@ ${encounterSeed}`;
       personaGames: p.favoriteGames,
       personaInterests: p.otherInterests,
       userGames: params.userProfile.favoriteGames,
-      enableLiveLookup: false,
+      userInterests: params.userProfile.otherHobbies,
+      customKnowledgeEntries: params.customHobbyKnowledge,
+      enableLiveLookup: true,
+      liveResearchFn: createLiveHobbyResearcher(params.apiEngine),
     });
 
     const { rawText, usedModel, fallbackTriggered } = await generateWithEngine(
@@ -2224,8 +3158,12 @@ ${intel.text}
 
   const blindboxHobbyContext = await buildVerifiedHobbyContext({
     personaGames: params.userProfile.favoriteGames ?? [],
+    personaInterests: params.userProfile.otherHobbies ?? [],
     userGames: params.userProfile.favoriteGames ?? [],
-    enableLiveLookup: false,
+    userInterests: params.userProfile.otherHobbies ?? [],
+    customKnowledgeEntries: params.customHobbyKnowledge,
+    enableLiveLookup: true,
+    liveResearchFn: createLiveHobbyResearcher(params.apiEngine),
   });
 
   const { rawText, usedModel, fallbackTriggered } = await generateWithEngine(
@@ -2447,6 +3385,7 @@ export async function triggerRandomEvent(params: {
   history: ChatMessage[];
   usedTwistTitles?: string[];
   apiEngine?: ApiEngineId;
+  customHobbyKnowledge?: HobbyKnowledgeEntry[];
 }): Promise<{
   twist: RandomEventTwist;
   personaMessage: string;
@@ -2476,8 +3415,11 @@ export async function triggerRandomEvent(params: {
     personaGames: params.persona.favoriteGames,
     personaInterests: params.persona.otherInterests,
     userGames: params.userProfile.favoriteGames,
+    userInterests: params.userProfile.otherHobbies,
     historySnippet: historyText.slice(-500),
-    enableLiveLookup: false,
+    customKnowledgeEntries: params.customHobbyKnowledge,
+    enableLiveLookup: true,
+    liveResearchFn: createLiveHobbyResearcher(params.apiEngine),
   });
 
   const { rawText, usedModel, fallbackTriggered } = await generateWithEngine(

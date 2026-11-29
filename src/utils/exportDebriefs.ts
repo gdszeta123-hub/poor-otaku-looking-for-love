@@ -1,5 +1,6 @@
 import { jsPDF } from 'jspdf';
 import { getGoalLabelForGender } from '../data/presets';
+import { buildPrivacySafeProfile, sanitizeTextForPrivacy } from './privacyGuard';
 import type { SessionDebrief, UserProfile } from '../types/training';
 
 function formatDateTag(date = new Date()): string {
@@ -54,22 +55,26 @@ function computeSummaryStats(debriefs: SessionDebrief[]) {
 export function buildDebriefsMarkdown(
   debriefs: SessionDebrief[],
   profile: UserProfile,
-  scopeLabel?: string
+  scopeLabel?: string,
+  anonymize = false
 ): string {
+  const safeProfile = buildPrivacySafeProfile(profile, anonymize);
   const { count, totalTurns, avgAffinity } = computeSummaryStats(debriefs);
   const exportedAt = formatReadableTime(new Date().toISOString());
   const titleSuffix = scopeLabel ? `（${scopeLabel}）` : '';
+  const nicknameDisplay = anonymize ? '匿名学员' : safeProfile.nickname || '学员';
+  const cityDisplay = anonymize ? '城市已匿名' : safeProfile.city || '未填写城市';
 
   const lines: string[] = [
     `# 同频演练室 · 历史演练复盘档案${titleSuffix}`,
     '',
-    `> 导出时间：${exportedAt}`,
+    `> 导出时间：${exportedAt}${anonymize ? ' · 已匿名脱敏' : ''}`,
     '',
     '## 学员档案概况',
     '',
-    `- **昵称**：${profile.nickname || '学员'}（${profile.gender === 'female' ? '女 · 女生版' : '男 · 男生版'} · ${profile.city || '未填写城市'} · ${profile.mbti || 'MBTI 未填'}）`,
-    `- **情感目标**：${getGoalLabelForGender(profile.relationshipGoal, profile.gender)}`,
-    `- **常玩游戏**：${profile.favoriteGames.length > 0 ? profile.favoriteGames.join('、') : '未填写'}`,
+    `- **昵称**：${nicknameDisplay}（${safeProfile.gender === 'female' ? '女 · 女生版' : '男 · 男生版'} · ${cityDisplay} · ${safeProfile.mbti || 'MBTI 未填'}）`,
+    `- **情感目标**：${getGoalLabelForGender(safeProfile.relationshipGoal, safeProfile.gender)}`,
+    `- **常玩游戏**：${safeProfile.favoriteGames.length > 0 ? safeProfile.favoriteGames.join('、') : '未填写'}`,
     `- **存档统计**：共 ${count} 次复盘 · 平均最终好感度 ${avgAffinity}/100 · 累计 ${totalTurns} 轮有效对话`,
     '',
     '---',
@@ -175,9 +180,11 @@ export function buildDebriefsMarkdown(
 export function exportDebriefsAsMarkdown(
   debriefs: SessionDebrief[],
   profile: UserProfile,
-  scopeLabel?: string
+  scopeLabel?: string,
+  anonymize = false
 ): string {
-  const markdown = buildDebriefsMarkdown(debriefs, profile, scopeLabel);
+  const rawMarkdown = buildDebriefsMarkdown(debriefs, profile, scopeLabel, anonymize);
+  const markdown = anonymize ? sanitizeTextForPrivacy(rawMarkdown) : rawMarkdown;
   const dateTag = formatDateTag();
   const suffix = scopeLabel ? `-${sanitizeFileSegment(scopeLabel)}` : '';
   const filename = `同频演练室-复盘档案${suffix}-${dateTag}.md`;
@@ -232,8 +239,10 @@ function wrapCanvasText(
 export async function exportDebriefsAsPdf(
   debriefs: SessionDebrief[],
   profile: UserProfile,
-  scopeLabel?: string
+  scopeLabel?: string,
+  anonymize = false
 ): Promise<string> {
+  const safeProfile = buildPrivacySafeProfile(profile, anonymize);
   if (typeof document !== 'undefined' && 'fonts' in document) {
     await document.fonts.ready;
   }
@@ -367,9 +376,11 @@ export async function exportDebriefsAsPdf(
   y += 18;
 
   // Profile summary box
+  const nicknameDisplay = anonymize ? '匿名学员' : safeProfile.nickname || '学员';
+  const cityDisplay = anonymize ? '城市已匿名' : safeProfile.city || '未填写城市';
   const profileLines = [
-    `学员档案：${profile.nickname || '学员'} · ${profile.gender === 'female' ? '女生版' : '男生版'} · ${profile.city || '未填写城市'} · ${profile.mbti || 'MBTI 未填'} · 目标：${getGoalLabelForGender(profile.relationshipGoal, profile.gender)}`,
-    `常玩游戏：${profile.favoriteGames.length > 0 ? profile.favoriteGames.join(' / ') : '未填写'}`,
+    `学员档案：${nicknameDisplay} · ${safeProfile.gender === 'female' ? '女生版' : '男生版'} · ${cityDisplay} · ${safeProfile.mbti || 'MBTI 未填'} · 目标：${getGoalLabelForGender(safeProfile.relationshipGoal, safeProfile.gender)}`,
+    `常玩游戏：${safeProfile.favoriteGames.length > 0 ? safeProfile.favoriteGames.join(' / ') : '未填写'}`,
     `存档统计：共 ${count} 次历史复盘 · 平均最终好感度 ${avgAffinity}/100 · 累计 ${totalTurns} 轮对话`,
   ];
   ctx.font = `400 21px ${FONT_STACK}`;

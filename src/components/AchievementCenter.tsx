@@ -319,9 +319,14 @@ export function AchievementCenter({
     return activeDynamicBadgeDefs[0] ?? null;
   }, [featuredDynamicBadgeId, dynamicBadges, activeDynamicBadgeDefs]);
 
+  const boostBonusPoints = effectiveMetrics.difficultyBoostBonusPoints ?? 0;
+
   const earnedPoints = useMemo(
-    () => unlockedList.reduce((sum, a) => sum + a.points, 0) + activeDynamicHonorBonus,
-    [unlockedList, activeDynamicHonorBonus]
+    () =>
+      unlockedList.reduce((sum, a) => sum + a.points, 0) +
+      activeDynamicHonorBonus +
+      boostBonusPoints,
+    [unlockedList, activeDynamicHonorBonus, boostBonusPoints]
   );
 
   const totalPossiblePoints = useMemo(
@@ -402,6 +407,12 @@ export function AchievementCenter({
                 <span className="text-[#15803D]">
                   {' '}
                   · 限时 {activeDynamicBadgeDefs.length} 枚 (+{activeDynamicHonorBonus})
+                </span>
+              )}
+              {boostBonusPoints > 0 && (
+                <span className="text-[#C2410C]">
+                  {' '}
+                  · 难度增强 (+{boostBonusPoints})
                 </span>
               )}
             </p>

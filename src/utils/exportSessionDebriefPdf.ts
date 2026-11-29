@@ -1,5 +1,6 @@
 import { jsPDF } from 'jspdf';
 import { getGoalLabelForGender } from '../data/presets';
+import { buildPrivacySafeProfile } from './privacyGuard';
 import type {
   ChatMessage,
   CoachDimensionScores,
@@ -13,6 +14,7 @@ export interface ExportSessionDebriefPdfParams {
   messages: ChatMessage[];
   userProfile: UserProfile;
   persona?: Persona;
+  anonymize?: boolean;
 }
 
 const PAGE_WIDTH = 1240;
@@ -274,7 +276,9 @@ export async function exportSessionDebriefAsPdf({
   messages,
   userProfile,
   persona,
+  anonymize = false,
 }: ExportSessionDebriefPdfParams): Promise<string> {
+  const safeProfile = buildPrivacySafeProfile(userProfile, anonymize);
   if (typeof document !== 'undefined' && 'fonts' in document) {
     await document.fonts.ready;
   }
@@ -443,7 +447,7 @@ export async function exportSessionDebriefAsPdf({
     {
       label: '有效互动轮次',
       value: `${debrief.turnsCount} 轮`,
-      sub: `学员：${userProfile.nickname || '我'}`,
+      sub: `学员：${anonymize ? '匿名学员' : safeProfile.nickname || '我'}`,
       accent: '#111827',
     },
     {
@@ -482,8 +486,10 @@ export async function exportSessionDebriefAsPdf({
   y += kpiHeight + 16;
 
   // Compact trainee info line
+  const pdfNickname = anonymize ? '匿名学员' : safeProfile.nickname || '学员';
+  const pdfCity = anonymize ? '城市已匿名' : safeProfile.city || '城市未填';
   drawWrappedText(
-    `学员档案：${userProfile.nickname || '学员'}（${userProfile.gender === 'female' ? '女生版' : '男生版'} · ${userProfile.city || '城市未填'} · ${userProfile.mbti || 'MBTI未填'} · 情感目标：${getGoalLabelForGender(userProfile.relationshipGoal, userProfile.gender)}）`,
+    `学员档案：${pdfNickname}（${safeProfile.gender === 'female' ? '女生版' : '男生版'} · ${pdfCity} · ${safeProfile.mbti || 'MBTI未填'} · 情感目标：${getGoalLabelForGender(safeProfile.relationshipGoal, safeProfile.gender)}）`,
     {
       font: `400 16px ${FONT_STACK}`,
       color: '#64748B',
@@ -945,7 +951,7 @@ export async function exportSessionDebriefAsPdf({
   if (messages.length > 0) {
     drawSectionTitle('05', `本场完整对话实录（共 ${messages.length} 条记录）`, '#334155');
 
-    const userLabel = userProfile.nickname?.trim() || '我';
+    const userLabel = anonymize ? '我' : safeProfile.nickname?.trim() || '我';
     let turnCounter = 0;
 
     messages.forEach((msg) => {

@@ -1,17 +1,22 @@
 import { useEffect, useState } from 'react';
 import {
   ArrowRight,
+  BookOpen,
   Check,
   ChevronDown,
   ChevronUp,
   Compass,
+  ExternalLink,
   FileDown,
   FileText,
+  Globe,
   Loader2,
   NotebookPen,
   Plus,
+  RefreshCw,
   RotateCcw,
   ShieldAlert,
+  ShieldCheck,
   Target,
   Trash2,
   UserCheck,
@@ -25,6 +30,7 @@ import {
   getDefaultProfileForGender,
 } from '../data/presets';
 import type {
+  HobbyKnowledgeEntry,
   ProfileDiagnosis,
   RelationshipGoal,
   SessionDebrief,
@@ -35,7 +41,9 @@ import {
   exportDebriefsAsMarkdown,
   exportDebriefsAsPdf,
 } from '../utils/exportDebriefs';
+import { createBlankUserProfile, isUserProfileNonEmpty } from '../utils/privacyGuard';
 import { DebriefTrendChart } from './DebriefTrendChart';
+import { DimensionTrendLineChart } from './DimensionTrendLineChart';
 import { getCategoryStyle } from './PracticeNotesPanel';
 
 interface ProfileStudioProps {
@@ -44,9 +52,20 @@ interface ProfileStudioProps {
   debriefs: SessionDebrief[];
   customPersonasCount: number;
   intelItemsCount: number;
+  pinnedSkillsCount: number;
   totalMetricsTurns: number;
+  privacyMaskEnabled: boolean;
+  builtInHobbyEntries: HobbyKnowledgeEntry[];
+  customHobbyKnowledge: HobbyKnowledgeEntry[];
+  syncingHobbyTopics: string[];
+  hobbySyncError: string | null;
   isDiagnosing: boolean;
   diagnoseError: string | null;
+  onTogglePrivacyMask: () => void;
+  onSyncCustomHobbies: (
+    topics: Array<{ name: string; category: 'game' | 'hobby' }>,
+    forceRefresh?: boolean
+  ) => Promise<void> | void;
   onSwitchToFastEngine: () => void;
   onUpdateProfile: (next: UserProfile) => void;
   onClearProfile: (clearedProfile: UserProfile) => void;
@@ -56,8 +75,9 @@ interface ProfileStudioProps {
   onRestoreDebriefs: (snapshot: SessionDebrief[]) => void;
   onClearCustomPersonas: () => void;
   onClearIntel: () => void;
+  onClearPinnedSkills: () => void;
   onClearMetrics: () => void;
-  onClearAllPrivacyData: () => void;
+  onClearAllPrivacyData: () => Promise<void> | void;
   onRestoreProfileSnapshot: (
     restoredProfile: UserProfile,
     restoredDiagnosis: ProfileDiagnosis | null
@@ -105,9 +125,17 @@ export function ProfileStudio({
   debriefs,
   customPersonasCount,
   intelItemsCount,
+  pinnedSkillsCount,
   totalMetricsTurns,
+  privacyMaskEnabled,
+  builtInHobbyEntries,
+  customHobbyKnowledge,
+  syncingHobbyTopics,
+  hobbySyncError,
   isDiagnosing,
   diagnoseError,
+  onTogglePrivacyMask,
+  onSyncCustomHobbies,
   onSwitchToFastEngine,
   onUpdateProfile,
   onClearProfile,
@@ -117,6 +145,7 @@ export function ProfileStudio({
   onRestoreDebriefs,
   onClearCustomPersonas,
   onClearIntel,
+  onClearPinnedSkills,
   onClearMetrics,
   onClearAllPrivacyData,
   onRestoreProfileSnapshot,
@@ -236,6 +265,62 @@ export function ProfileStudio({
   const painPointChoices = COMMON_PAIN_POINTS_BY_GENDER[draft.gender];
   const isFemaleUser = draft.gender === 'female';
 
+  const [inspectedHobbyName, setInspectedHobbyName] = useState<string | null>(null);
+  const [showKbDrawer, setShowKbDrawer] = useState<boolean>(false);
+
+  const normalizeKbKey = (raw: string) =>
+    raw
+      .trim()
+      .toLowerCase()
+      .replace(/[《》【】\[\]()（）·・\s\-_:：/\\]+/g, '');
+
+  const findKnowledgeEntryForTopic = (topic: string): HobbyKnowledgeEntry | null => {
+    const trimmed = topic.trim();
+    if (!trimmed) return null;
+    const lower = trimmed.toLowerCase();
+    const norm = normalizeKbKey(trimmed);
+    const matches = (entry: HobbyKnowledgeEntry) => {
+      const cLower = entry.canonicalName.toLowerCase();
+      const cNorm = normalizeKbKey(entry.canonicalName);
+      if (
+        lower.includes(cLower) ||
+        (cNorm.length >= 2 && norm.includes(cNorm)) ||
+        (norm.length >= 2 && cNorm.includes(norm))
+      ) {
+        return true;
+      }
+      return entry.aliases.some((a) => {
+        const aLower = a.toLowerCase();
+        const aNorm = normalizeKbKey(a);
+        return (
+          lower.includes(aLower) ||
+          (aNorm.length >= 2 && norm.includes(aNorm)) ||
+          (norm.length >= 2 && aNorm === norm)
+        );
+      });
+    };
+    return (
+      builtInHobbyEntries.find(matches) ??
+      customHobbyKnowledge.find(matches) ??
+      null
+    );
+  };
+
+  const getUncoveredDraftTopics = (targetProfile: UserProfile) => {
+    const topics: Array<{ name: string; category: 'game' | 'hobby' }> = [];
+    for (const g of targetProfile.favoriteGames) {
+      if (g.trim().length >= 2 && !findKnowledgeEntryForTopic(g)) {
+        topics.push({ name: g.trim(), category: 'game' });
+      }
+    }
+    for (const h of targetProfile.otherHobbies) {
+      if (h.trim().length >= 2 && !findKnowledgeEntryForTopic(h)) {
+        topics.push({ name: h.trim(), category: 'hobby' });
+      }
+    }
+    return topics;
+  };
+
   const toggleItem = (list: string[], item: string): string[] =>
     list.includes(item) ? list.filter((x) => x !== item) : [...list, item];
 
@@ -243,7 +328,13 @@ export function ProfileStudio({
     const trimmed = customGame.trim();
     if (!trimmed) return;
     if (!draft.favoriteGames.includes(trimmed)) {
-      setDraft({ ...draft, favoriteGames: [...draft.favoriteGames, trimmed] });
+      const nextDraft = { ...draft, favoriteGames: [...draft.favoriteGames, trimmed] };
+      setDraft(nextDraft);
+      if (!findKnowledgeEntryForTopic(trimmed)) {
+        setShowKbDrawer(true);
+        setInspectedHobbyName(trimmed);
+        void onSyncCustomHobbies([{ name: trimmed, category: 'game' }], false);
+      }
     }
     setCustomGame('');
   };
@@ -252,19 +343,35 @@ export function ProfileStudio({
     const trimmed = customHobby.trim();
     if (!trimmed) return;
     if (!draft.otherHobbies.includes(trimmed)) {
-      setDraft({ ...draft, otherHobbies: [...draft.otherHobbies, trimmed] });
+      const nextDraft = { ...draft, otherHobbies: [...draft.otherHobbies, trimmed] };
+      setDraft(nextDraft);
+      if (!findKnowledgeEntryForTopic(trimmed)) {
+        setShowKbDrawer(true);
+        setInspectedHobbyName(trimmed);
+        void onSyncCustomHobbies([{ name: trimmed, category: 'hobby' }], false);
+      }
     }
     setCustomHobby('');
   };
 
   const handleSaveOnly = () => {
     onUpdateProfile(draft);
+    const uncovered = getUncoveredDraftTopics(draft);
+    if (uncovered.length > 0) {
+      setShowKbDrawer(true);
+      void onSyncCustomHobbies(uncovered, false);
+    }
     setSavedNotice(true);
     setTimeout(() => setSavedNotice(false), 2200);
   };
 
   const handleSaveAndDiagnose = async () => {
     onUpdateProfile(draft);
+    const uncovered = getUncoveredDraftTopics(draft);
+    if (uncovered.length > 0) {
+      setShowKbDrawer(true);
+      await onSyncCustomHobbies(uncovered, false);
+    }
     await onRunDiagnosis(draft);
     if (typeof window !== 'undefined' && window.innerWidth < 1024) {
       setMobileTab('diagnosis');
@@ -282,8 +389,16 @@ export function ProfileStudio({
   const handleExportMarkdown = (targetDebriefs: SessionDebrief[], scopeLabel?: string) => {
     if (targetDebriefs.length === 0) return;
     try {
-      const filename = exportDebriefsAsMarkdown(targetDebriefs, draft, scopeLabel);
-      showTemporaryFeedback('success', `已导出 Markdown：${filename}`);
+      const filename = exportDebriefsAsMarkdown(
+        targetDebriefs,
+        draft,
+        scopeLabel,
+        privacyMaskEnabled
+      );
+      showTemporaryFeedback(
+        'success',
+        `已导出${privacyMaskEnabled ? '脱敏 ' : ' '}Markdown：${filename}`
+      );
     } catch (err) {
       showTemporaryFeedback(
         'error',
@@ -301,8 +416,16 @@ export function ProfileStudio({
     setIsExportingPdf(true);
     setExportingItemId(itemId ?? null);
     try {
-      const filename = await exportDebriefsAsPdf(targetDebriefs, draft, scopeLabel);
-      showTemporaryFeedback('success', `已导出 PDF：${filename}`);
+      const filename = await exportDebriefsAsPdf(
+        targetDebriefs,
+        draft,
+        scopeLabel,
+        privacyMaskEnabled
+      );
+      showTemporaryFeedback(
+        'success',
+        `已导出${privacyMaskEnabled ? '脱敏 ' : ' '}PDF：${filename}`
+      );
     } catch (err) {
       showTemporaryFeedback(
         'error',
@@ -827,6 +950,239 @@ export function ProfileStudio({
             </div>
           </div>
 
+          {/* Verified Game & Hobby Knowledge Base + Player Slang Live Sync Inspector */}
+          {(() => {
+            const allSelectedTopics: Array<{ name: string; category: 'game' | 'hobby' }> = [
+              ...draft.favoriteGames.map((name) => ({ name, category: 'game' as const })),
+              ...draft.otherHobbies.map((name) => ({ name, category: 'hobby' as const })),
+            ];
+            const uncoveredTopics = allSelectedTopics.filter(
+              (t) => t.name.trim().length >= 2 && !findKnowledgeEntryForTopic(t.name)
+            );
+            const activeTopicName =
+              inspectedHobbyName && allSelectedTopics.some((t) => t.name === inspectedHobbyName)
+                ? inspectedHobbyName
+                : allSelectedTopics[0]?.name ?? null;
+            const activeEntry = activeTopicName ? findKnowledgeEntryForTopic(activeTopicName) : null;
+            const activeTopicObj = allSelectedTopics.find((t) => t.name === activeTopicName) ?? null;
+            const isSyncingActive = Boolean(
+              activeTopicName && syncingHobbyTopics.includes(activeTopicName)
+            );
+
+            return (
+              <div className="p-3.5 rounded-xl bg-[#F8FAFF] border border-[#DBEAFE] space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowKbDrawer((v) => !v)}
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1D429E] cursor-pointer"
+                  >
+                    <BookOpen className="w-3.5 h-3.5 shrink-0" />
+                    <span>游戏与兴趣知识库 · 玩家用词核验</span>
+                    <span className="font-mono-num text-[11px] font-normal text-[#475569]">
+                      （内置 {builtInHobbyEntries.length} 项 · 联网入库 {customHobbyKnowledge.length} 项）
+                    </span>
+                    {showKbDrawer ? (
+                      <ChevronUp className="w-3.5 h-3.5 text-[#64748B]" />
+                    ) : (
+                      <ChevronDown className="w-3.5 h-3.5 text-[#64748B]" />
+                    )}
+                  </button>
+
+                  <div className="flex items-center gap-2">
+                    {syncingHobbyTopics.length > 0 && (
+                      <span className="inline-flex items-center gap-1 text-[11px] text-[#2554C7] font-medium">
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                        联网核验「{syncingHobbyTopics[0]}」中...
+                      </span>
+                    )}
+                    {uncoveredTopics.length > 0 && syncingHobbyTopics.length === 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowKbDrawer(true);
+                          void onSyncCustomHobbies(uncoveredTopics, false);
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-white bg-[#2554C7] hover:bg-[#1E44A5] rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        <Globe className="w-3 h-3" />
+                        联网更新 {uncoveredTopics.length} 项新增兴趣
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <p className="text-[11px] text-[#526071] leading-relaxed">
+                  内置游戏与兴趣均已配备准确基础概念、玩家/同好交流用词及避坑规则；你手动新补充任何游戏或爱好时，系统会自动联网检索并写入知识库，防止聊天出现幻觉或外行错误。
+                </p>
+
+                {hobbySyncError && (
+                  <div className="px-2.5 py-1.5 rounded-lg bg-[#FEF2F2] border border-[#FECACA] text-[11px] text-[#991B1B]">
+                    {hobbySyncError}
+                  </div>
+                )}
+
+                {showKbDrawer && allSelectedTopics.length > 0 && (
+                  <div className="pt-2 border-t border-[#DBEAFE] space-y-2.5">
+                    <div className="flex flex-wrap gap-1.5">
+                      {allSelectedTopics.map((topic) => {
+                        const entry = findKnowledgeEntryForTopic(topic.name);
+                        const isSyncing = syncingHobbyTopics.includes(topic.name);
+                        const isSelected = activeTopicName === topic.name;
+                        return (
+                          <button
+                            key={`${topic.category}-${topic.name}`}
+                            type="button"
+                            onClick={() => setInspectedHobbyName(topic.name)}
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded-md border transition-colors cursor-pointer ${
+                              isSelected
+                                ? 'bg-[#2554C7] border-[#2554C7] text-white'
+                                : 'bg-white border-[#CBD5E1] text-[#334155] hover:border-[#2554C7]'
+                            }`}
+                          >
+                            {isSyncing ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <span
+                                className={`w-1.5 h-1.5 rounded-full ${
+                                  entry?.source === 'builtin'
+                                    ? isSelected
+                                      ? 'bg-[#86EFAC]'
+                                      : 'bg-[#16A34A]'
+                                    : entry?.source === 'web_synced'
+                                      ? isSelected
+                                        ? 'bg-[#93C5FD]'
+                                        : 'bg-[#2554C7]'
+                                      : isSelected
+                                        ? 'bg-[#FDE68A]'
+                                        : 'bg-[#D97706]'
+                                }`}
+                              />
+                            )}
+                            <span>{topic.name}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {activeTopicObj && (
+                      <div className="p-3 rounded-lg bg-white border border-[#E4E7EC] space-y-2 text-xs">
+                        {isSyncingActive ? (
+                          <div className="flex items-center gap-2 text-[#2554C7] py-2">
+                            <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                            <span>
+                              正在联网检索「{activeTopicObj.name}」的基础玩法、真实设定与玩家/同好交流用词...
+                            </span>
+                          </div>
+                        ) : activeEntry ? (
+                          <>
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-semibold text-[#111827]">
+                                  {activeEntry.canonicalName}
+                                </span>
+                                <span className="px-1.5 py-0.5 text-[10px] rounded bg-[#F1F5F9] text-[#475569] border border-[#E2E8F0]">
+                                  {activeEntry.modeType}
+                                </span>
+                                <span
+                                  className={`px-1.5 py-0.5 text-[10px] rounded font-medium ${
+                                    activeEntry.source === 'web_synced'
+                                      ? 'bg-[#EEF3FC] text-[#1D429E]'
+                                      : 'bg-[#F0FDF4] text-[#15803D]'
+                                  }`}
+                                >
+                                  {activeEntry.source === 'web_synced' ? '已联网核验入库' : '内置权威词条'}
+                                </span>
+                              </div>
+                              {activeEntry.source === 'web_synced' && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void onSyncCustomHobbies([activeTopicObj], true)
+                                  }
+                                  className="inline-flex items-center gap-1 text-[11px] text-[#2554C7] hover:text-[#1D429E] cursor-pointer"
+                                >
+                                  <RefreshCw className="w-3 h-3" />
+                                  重新联网核验
+                                </button>
+                              )}
+                            </div>
+
+                            <p className="text-[#334155] leading-relaxed">
+                              <span className="font-medium text-[#111827]">基础概念：</span>
+                              {activeEntry.coreConcept}
+                            </p>
+
+                            {activeEntry.playerSlang.length > 0 && (
+                              <div className="space-y-1">
+                                <div className="text-[11px] font-medium text-[#111827]">
+                                  玩家 / 同好常用交流用词：
+                                </div>
+                                <div className="flex flex-wrap gap-1.5">
+                                  {activeEntry.playerSlang.map((term, idx) => (
+                                    <span
+                                      key={idx}
+                                      className="px-2 py-0.5 text-[11px] rounded bg-[#F8FAFC] border border-[#E2E8F0] text-[#334155]"
+                                    >
+                                      {term}
+                                    </span>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+
+                            <p className="text-[11px] text-[#475569] leading-relaxed">
+                              <span className="font-medium text-[#111827]">核心事实：</span>
+                              {activeEntry.verifiedFacts}
+                            </p>
+                            <p className="text-[11px] text-[#B45309] bg-[#FFFBEB] border border-[#FDE68A] rounded-md px-2.5 py-1.5 leading-relaxed">
+                              <span className="font-medium">防幻觉避坑：</span>
+                              {activeEntry.avoidMistakes}
+                            </p>
+
+                            {activeEntry.sources && activeEntry.sources.length > 0 && (
+                              <div className="pt-1 flex flex-wrap items-center gap-2 text-[11px] text-[#64748B]">
+                                <span>联网参考：</span>
+                                {activeEntry.sources.slice(0, 3).map((src, idx) => (
+                                  <a
+                                    key={idx}
+                                    href={src.uri}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-0.5 text-[#2554C7] hover:underline max-w-[180px] truncate"
+                                  >
+                                    <span className="truncate">{src.title}</span>
+                                    <ExternalLink className="w-2.5 h-2.5 shrink-0" />
+                                  </a>
+                                ))}
+                              </div>
+                            )}
+                          </>
+                        ) : (
+                          <div className="flex flex-wrap items-center justify-between gap-2 py-1">
+                            <span className="text-[#92400E]">
+                              「{activeTopicObj.name}」为新补充项，尚未联网入库。
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void onSyncCustomHobbies([activeTopicObj], false)
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-white bg-[#2554C7] hover:bg-[#1E44A5] rounded-md cursor-pointer"
+                            >
+                              <Globe className="w-3 h-3" />
+                              立即联网核验
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
           {/* Communication Pain Points */}
           <div className="pt-2 border-t border-[#F1F5F9]">
             <span className="block text-xs font-medium text-[#344054] mb-2.5">
@@ -1083,6 +1439,12 @@ export function ProfileStudio({
               mobileTab === 'history' ? 'block' : 'hidden lg:block'
             }`}
           >
+          {/* Past 10 Sessions Core Dimension Trend Line Chart (Recharts) */}
+          <DimensionTrendLineChart
+            debriefs={debriefs}
+            onGoToArena={onGoToArena}
+          />
+
           {/* Stage Score Trend Visualization (Recharts) */}
           <DebriefTrendChart
             debriefs={debriefs}
@@ -1095,7 +1457,7 @@ export function ProfileStudio({
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3.5 sm:pb-4 border-b border-[#F1F5F9]">
               <div className="min-w-0">
                 <h2 className="text-base sm:text-lg font-semibold text-[#111827]">
-                  04. 历史演练复盘档案
+                  05. 历史演练复盘档案
                 </h2>
                 <p className="mt-0.5 text-xs text-[#64748B] font-mono-num">
                   共 {debriefs.length} 条记录 · 支持导出 MD / PDF
@@ -1371,10 +1733,10 @@ export function ProfileStudio({
               <div className="min-w-0">
                 <h2 className="text-base font-semibold text-[#111827] flex items-center gap-2">
                   <ShieldAlert className="w-4 h-4 text-[#DC2626] shrink-0" />
-                  05. 本地隐私数据管理与一键清理
+                  05. 本地隐私防护与彻底清理中心
                 </h2>
                 <p className="mt-0.5 text-xs text-[#64748B]">
-                  所有个人档案、对话复盘、演练笔记与统计数据均仅存储在你的浏览器本地，可按项或一键彻底清空。
+                  所有个人档案、对话复盘、演练笔记与统计数据均仅存储在你的浏览器本地，服务端不保存个人数据。
                 </p>
               </div>
 
@@ -1384,14 +1746,51 @@ export function ProfileStudio({
                 className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-3 py-2.5 sm:py-1.5 min-h-[42px] sm:min-h-0 text-xs font-medium text-[#DC2626] bg-[#FEF2F2] border border-[#FECACA] hover:bg-[#FEE2E2] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Trash2 className="w-3.5 h-3.5" />
-                一键清空全部隐私数据
+                一键彻底清空全部隐私数据
               </button>
             </div>
+
+            {/* Privacy Mask Switch for AI Requests & Exported Files */}
+            <button
+              type="button"
+              role="switch"
+              aria-checked={privacyMaskEnabled}
+              onClick={onTogglePrivacyMask}
+              className={`w-full px-3.5 py-3 rounded-lg border text-left flex items-center justify-between gap-3 transition-colors cursor-pointer ${
+                privacyMaskEnabled
+                  ? 'bg-[#F0FDF4] border-[#86EFAC] text-[#15803D]'
+                  : 'bg-[#FAFBFD] border-[#E4E7EC] text-[#344054] hover:border-[#CBD5E1]'
+              }`}
+            >
+              <div className="min-w-0">
+                <div className="text-xs font-semibold flex items-center gap-1.5">
+                  <ShieldCheck className="w-4 h-4 shrink-0" />
+                  <span>AI 请求与导出文件匿名脱敏</span>
+                </div>
+                <p className="mt-0.5 text-[11px] leading-relaxed opacity-90">
+                  {privacyMaskEnabled
+                    ? '已开启：发送至外部大模型及导出 Markdown/PDF 时自动隐藏真实昵称、城市、职业和精确年龄（手机号/邮箱/证件号/微信号始终自动屏蔽）。'
+                    : '未开启：仅自动屏蔽手机号、邮箱、证件号与微信号；开启后将一并隐藏真实昵称、城市与职业。'}
+                </p>
+              </div>
+              <span
+                aria-hidden="true"
+                className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                  privacyMaskEnabled ? 'bg-[#16A34A]' : 'bg-[#CBD5E1]'
+                }`}
+              >
+                <span
+                  className={`inline-block h-4 w-4 rounded-full bg-white shadow-xs transition-transform ${
+                    privacyMaskEnabled ? 'translate-x-4.5' : 'translate-x-0.5'
+                  }`}
+                />
+              </span>
+            </button>
 
             {confirmClearAllPrivacyOpen && (
               <div className="p-3.5 rounded-lg bg-[#FEF2F2] border border-[#FECACA] flex flex-wrap items-center justify-between gap-3">
                 <p className="text-xs text-[#991B1B] leading-relaxed">
-                  确定彻底清空全部本地隐私数据？（包含个人档案、AI 诊断、全部历史复盘与笔记、自定义对象、成就统计与联网记录，清空后不可恢复）
+                  确定彻底清空全部隐私数据？将一并清除个人档案、AI 诊断、全部历史复盘与笔记、当前演练对话、自定义对象、成就统计、联网情报、置顶文档、浏览器本地/会话缓存及服务端临时缓存（清空后不可恢复）。
                 </p>
                 <div className="flex items-center gap-2 shrink-0">
                   <button
@@ -1403,13 +1802,17 @@ export function ProfileStudio({
                   </button>
                   <button
                     type="button"
-                    onClick={() => {
-                      onClearAllPrivacyData();
+                    onClick={async () => {
+                      await onClearAllPrivacyData();
                       setClearedSnapshot(null);
                       setClearedDebriefsSnapshot(null);
+                      setCustomGame('');
+                      setCustomHobby('');
                       setConfirmClearAllPrivacyOpen(false);
-                      setPrivacyClearedFeedback('已彻底清空全部本地隐私数据与缓存。');
-                      window.setTimeout(() => setPrivacyClearedFeedback(null), 3500);
+                      setPrivacyClearedFeedback(
+                        '已彻底清空全部个人档案、复盘记录、浏览器本地/会话存储及服务端临时缓存。'
+                      );
+                      window.setTimeout(() => setPrivacyClearedFeedback(null), 4000);
                     }}
                     className="px-3 py-1 text-xs font-medium text-white bg-[#DC2626] hover:bg-[#B91C1C] rounded-md cursor-pointer"
                   >
@@ -1429,11 +1832,28 @@ export function ProfileStudio({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
               {[
                 {
+                  label: '个人档案与 AI 诊断报告',
+                  countText: `${isUserProfileNonEmpty(profile) ? '已填写档案' : '档案已清空'} · ${
+                    diagnosis ? '含诊断报告' : '无报告'
+                  }`,
+                  disabled: !isUserProfileNonEmpty(profile) && !diagnosis,
+                  onClear: () => {
+                    const blank = createBlankUserProfile(draft.gender);
+                    setDraft(blank);
+                    setClearedSnapshot(null);
+                    setCustomGame('');
+                    setCustomHobby('');
+                    onClearProfile(blank);
+                    setPrivacyClearedFeedback('已彻底清空个人档案与 AI 诊断报告。');
+                    window.setTimeout(() => setPrivacyClearedFeedback(null), 2600);
+                  },
+                },
+                {
                   label: '历史演练复盘与笔记',
                   countText: `${debriefs.length} 条记录`,
                   disabled: debriefs.length === 0,
                   onClear: () => {
-                    setClearedDebriefsSnapshot([...debriefs]);
+                    setClearedDebriefsSnapshot(null);
                     onClearDebriefs();
                     setPrivacyClearedFeedback('已清空历史演练复盘档案。');
                     window.setTimeout(() => setPrivacyClearedFeedback(null), 2600);
@@ -1466,6 +1886,16 @@ export function ProfileStudio({
                   onClear: () => {
                     onClearIntel();
                     setPrivacyClearedFeedback('已清空全部联网学习记录。');
+                    window.setTimeout(() => setPrivacyClearedFeedback(null), 2600);
+                  },
+                },
+                {
+                  label: '已置顶军师知识包文档',
+                  countText: `${pinnedSkillsCount} 篇置顶`,
+                  disabled: pinnedSkillsCount === 0,
+                  onClear: () => {
+                    onClearPinnedSkills();
+                    setPrivacyClearedFeedback('已清空所有已置顶知识包文档。');
                     window.setTimeout(() => setPrivacyClearedFeedback(null), 2600);
                   },
                 },

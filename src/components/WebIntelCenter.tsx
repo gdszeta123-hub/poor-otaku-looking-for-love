@@ -16,6 +16,7 @@ import type { UserProfile, WebIntelItem } from '../types/training';
 interface WebIntelCenterProps {
   intelItems: WebIntelItem[];
   userProfile: UserProfile;
+  privacyMaskEnabled?: boolean;
   autoLearnEnabled: boolean;
   onToggleAutoLearn: () => void;
   isLearning: boolean;
@@ -30,6 +31,7 @@ interface WebIntelCenterProps {
 export function WebIntelCenter({
   intelItems,
   userProfile,
+  privacyMaskEnabled = false,
   autoLearnEnabled,
   onToggleAutoLearn,
   isLearning,
@@ -142,7 +144,7 @@ export function WebIntelCenter({
               type="text"
               value={customQuery}
               onChange={(e) => setCustomQuery(e.target.value)}
-              placeholder={`搜索新课题，如“${userProfile.city || '本地'}周末游戏同好约会好去处”`}
+              placeholder={`搜索新课题，如“${!privacyMaskEnabled && userProfile.city ? userProfile.city : '本地'}周末游戏同好约会好去处”`}
               className="w-full pl-10 pr-3.5 py-2.5 min-h-[44px] text-base sm:text-sm bg-[#F7F8FA] border border-[#E4E7EC] rounded-lg text-[#111827] placeholder:text-[#94A3B8] focus:outline-none focus:border-[#2554C7] focus:bg-white transition-colors"
             />
           </div>
