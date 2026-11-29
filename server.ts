@@ -2,6 +2,7 @@ import 'dotenv/config';
 import express from 'express';
 import fs from 'fs';
 import http from 'http';
+import os from 'os';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import { getSkillCatalog, readSkillDoc } from './server/goutoujunshiLoader.ts';
@@ -25,6 +26,10 @@ import {
 } from './server/geminiService.ts';
 import { clearLiveFactCache, getKnowledgeBaseCatalog } from './server/hobbyFactBase.ts';
 import { clearModelCatalogCache, fetchLatestModelsCatalog } from './server/liveModelFetcher.ts';
+import {
+  buildOrReadOfflineSingleHtml,
+  getOfflineBundleInfo,
+} from './server/offlineBundleBuilder.ts';
 import type {
   ApiEngineId,
   HobbyKnowledgeEntry,
@@ -647,6 +652,62 @@ async function startServer() {
     });
   });
 
+  // 9. Standalone Offline Single-File HTML Packager & Download Endpoints
+  app.get('/api/offline-bundle/info', (_req, res) => {
+    try {
+      res.json(getOfflineBundleInfo());
+    } catch (err) {
+      const e = extractErrorMessage(err);
+      res.status(e.status).json({ error: e.message, code: e.code });
+    }
+  });
+
+  app.get('/api/offline-bundle/download', async (req, res) => {
+    try {
+      const forceRebuild = req.query.rebuild === '1' || req.query.rebuild === 'true';
+      const result = await buildOrReadOfflineSingleHtml({ forceRebuild });
+      res
+        .setHeader('Content-Type', 'text/html; charset=utf-8')
+        .setHeader('Content-Disposition', `attachment; filename="${result.filename}"`)
+        .setHeader('X-Offline-Filename', result.filename)
+        .setHeader('X-Offline-Built-At', result.builtAt)
+        .setHeader('Cache-Control', 'no-store')
+        .send(result.html);
+    } catch (err) {
+      logSafeServerError('[GET /api/offline-bundle/download]', err);
+      const e = extractErrorMessage(err);
+      res.status(e.status).json({ error: e.message, code: e.code });
+    }
+  });
+
+  app.post('/api/offline-bundle/download', async (req, res) => {
+    try {
+      const { forceRebuild, includeLocalData, localDataSnapshot } = req.body ?? {};
+      const seedLocalData =
+        includeLocalData &&
+        localDataSnapshot &&
+        typeof localDataSnapshot === 'object' &&
+        !Array.isArray(localDataSnapshot)
+          ? (localDataSnapshot as Record<string, string>)
+          : undefined;
+      const result = await buildOrReadOfflineSingleHtml({
+        forceRebuild: Boolean(forceRebuild),
+        seedLocalData,
+      });
+      res
+        .setHeader('Content-Type', 'text/html; charset=utf-8')
+        .setHeader('Content-Disposition', `attachment; filename="${result.filename}"`)
+        .setHeader('X-Offline-Filename', result.filename)
+        .setHeader('X-Offline-Built-At', result.builtAt)
+        .setHeader('Cache-Control', 'no-store')
+        .send(result.html);
+    } catch (err) {
+      logSafeServerError('[POST /api/offline-bundle/download]', err);
+      const e = extractErrorMessage(err);
+      res.status(e.status).json({ error: e.message, code: e.code });
+    }
+  });
+
   // Ensure unmatched /api/* routes always return JSON instead of falling through to SPA HTML
   app.use('/api', (_req, res) => {
     res.status(404).json({
@@ -777,7 +838,22 @@ self.addEventListener('activate', (event) => {
     if (HOST === '127.0.0.1') {
       console.log('  隐私监听模式: 仅本机可访问 (127.0.0.1)，同局域网设备不可见');
     } else {
-      console.log('  手机端推荐使用云端 HTTPS 地址通过 Safari「添加到主屏幕」安装为 PWA');
+      const nets = os.networkInterfaces();
+      const lanIps: string[] = [];
+      for (const iface of Object.values(nets)) {
+        for (const net of iface ?? []) {
+          if (net.family === 'IPv4' && !net.internal) {
+            lanIps.push(net.address);
+          }
+        }
+      }
+      if (lanIps.length > 0) {
+        for (const ip of lanIps.slice(0, 3)) {
+          console.log(`  手机同 Wi-Fi 访问: http://${ip}:${PORT}`);
+        }
+      } else {
+        console.log(`  手机同 Wi-Fi 访问: http://<本机局域网IP>:${PORT}`);
+      }
     }
     console.log('======================================================');
     console.log('');

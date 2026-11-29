@@ -5,6 +5,8 @@ import {
   Check,
   CheckCircle2,
   Cpu,
+  Download,
+  FileCode2,
   Loader2,
   Play,
   RefreshCw,
@@ -12,10 +14,17 @@ import {
   Server,
   ShieldCheck,
   SlidersHorizontal,
+  Smartphone,
   Trash2,
   X,
   XCircle,
 } from 'lucide-react';
+import {
+  createOfflineHtmlPackage,
+  formatOfflineFileSize,
+  triggerOfflineHtmlDownload,
+  type OfflineHtmlPackageResult,
+} from '../utils/exportOfflineHtml';
 import type {
   ApiEngineId,
   CompatProviderPreset,
@@ -237,6 +246,48 @@ export function ApiConfigStudio({
 
   const [confirmWipeOpen, setConfirmWipeOpen] = useState(false);
   const [wipedNotice, setWipedNotice] = useState(false);
+
+  // Offline single-file HTML packager state
+  const [includeLocalDataInOffline, setIncludeLocalDataInOffline] = useState(false);
+  const [isExportingOfflineHtml, setIsExportingOfflineHtml] = useState(false);
+  const [offlineHtmlError, setOfflineHtmlError] = useState<string | null>(null);
+  const [offlineHtmlPkg, setOfflineHtmlPkg] = useState<OfflineHtmlPackageResult | null>(null);
+  const offlinePkgRef = useRef<OfflineHtmlPackageResult | null>(null);
+
+  useEffect(() => {
+    return () => {
+      offlinePkgRef.current?.revoke();
+    };
+  }, []);
+
+  const handleGenerateOfflineHtml = useCallback(
+    async (forceRebuild = false) => {
+      setIsExportingOfflineHtml(true);
+      setOfflineHtmlError(null);
+      try {
+        const pkg = await createOfflineHtmlPackage({
+          includeLocalData: includeLocalDataInOffline,
+          forceRebuild,
+        });
+        offlinePkgRef.current?.revoke();
+        offlinePkgRef.current = pkg;
+        setOfflineHtmlPkg(pkg);
+        triggerOfflineHtmlDownload(pkg);
+        showToast(
+          'success',
+          '离线单文件 HTML 已生成',
+          `已自动开始下载 ${pkg.filename}（${formatOfflineFileSize(pkg.sizeBytes)}），也可点击下方下载链接直接保存。`
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '离线 HTML 打包失败，请稍后重试。';
+        setOfflineHtmlError(msg);
+        showToast('error', '离线打包失败', msg);
+      } finally {
+        setIsExportingOfflineHtml(false);
+      }
+    },
+    [includeLocalDataInOffline, showToast]
+  );
 
   useEffect(() => {
     setDraft(runtimeConfig);
@@ -1552,6 +1603,120 @@ export function ApiConfigStudio({
                   确认彻底清除
                 </button>
               </div>
+            </div>
+          )}
+        </section>
+
+        {/* Standalone Offline Single-File HTML Packager & Download Link */}
+        <section className="lg:col-span-2 bg-white rounded-xl border border-[#E4E7EC] p-4 sm:p-5 space-y-3.5">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-semibold text-[#111827] flex items-center gap-2">
+                <FileCode2 className="w-4 h-4 text-[#2554C7]" />
+                离线单文件 HTML 打包导出（支持 iOS / 移动端无网打开）
+              </h3>
+              <p className="mt-1 text-xs text-[#64748B] leading-relaxed">
+                将当前完整应用界面、样式、角色插画、开源狗头军师文档与 46 项防幻觉词库整合成单个独立{' '}
+                <code className="px-1 py-0.5 rounded bg-[#F1F5F9] text-[#334155]">.html</code>{' '}
+                文件，生成后可通过下载链接保存到电脑或手机，在无网环境下直接浏览演练与阅读。
+              </p>
+            </div>
+            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#EEF4FF] text-[#1D429E] text-[11px] font-medium shrink-0">
+              <Smartphone className="w-3.5 h-3.5" />
+              零密钥 · 单文件离线可用
+            </span>
+          </div>
+
+          <button
+            type="button"
+            role="switch"
+            aria-checked={includeLocalDataInOffline}
+            onClick={() => setIncludeLocalDataInOffline((prev) => !prev)}
+            className={`w-full px-3.5 py-2.5 rounded-lg border text-left flex items-center justify-between gap-2.5 transition-colors cursor-pointer ${
+              includeLocalDataInOffline
+                ? 'bg-[#EEF4FF] border-[#BFDBFE] text-[#1D429E]'
+                : 'bg-[#F8FAFC] border-[#E4E7EC] text-[#344054] hover:border-[#CBD5E1]'
+            }`}
+          >
+            <div className="min-w-0">
+              <div className="text-xs font-semibold">
+                携带当前本机档案、自定义角色与历史复盘快照
+              </div>
+              <p className="mt-0.5 text-[11px] opacity-85 leading-relaxed">
+                {includeLocalDataInOffline
+                  ? '已勾选：生成的单文件 HTML 打开后会自动还原你的档案与复盘记录（绝不包含任何 API Key）'
+                  : '未勾选（默认纯净版）：生成不含个人数据的通用离线包，适合传给其他设备或分享'}
+              </p>
+            </div>
+            <span
+              aria-hidden="true"
+              className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                includeLocalDataInOffline ? 'bg-[#2554C7]' : 'bg-[#CBD5E1]'
+              }`}
+            >
+              <span
+                className={`inline-block h-4 w-4 rounded-full bg-white shadow-xs transition-transform ${
+                  includeLocalDataInOffline ? 'translate-x-4.5' : 'translate-x-0.5'
+                }`}
+              />
+            </span>
+          </button>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              disabled={isExportingOfflineHtml}
+              onClick={() => void handleGenerateOfflineHtml(false)}
+              className="inline-flex items-center justify-center gap-1.5 px-4 min-h-[40px] rounded-lg bg-[#2554C7] hover:bg-[#1D429E] disabled:opacity-55 text-white text-xs font-semibold transition-colors cursor-pointer"
+            >
+              {isExportingOfflineHtml ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Download className="w-3.5 h-3.5" />
+              )}
+              {isExportingOfflineHtml ? '正在整合打包单文件 HTML…' : '一键打包并下载离线 HTML'}
+            </button>
+
+            <button
+              type="button"
+              disabled={isExportingOfflineHtml}
+              onClick={() => void handleGenerateOfflineHtml(true)}
+              className="inline-flex items-center justify-center gap-1.5 px-3.5 min-h-[40px] rounded-lg border border-[#D0D5DD] bg-white hover:bg-[#F8FAFC] disabled:opacity-55 text-[#344054] text-xs font-medium transition-colors cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isExportingOfflineHtml ? 'animate-spin' : ''}`} />
+              重新编译最新源码并下载
+            </button>
+          </div>
+
+          {offlineHtmlError && (
+            <div className="px-3 py-2 rounded-lg bg-[#FEF2F2] border border-[#FECACA] text-xs text-[#B91C1C] flex items-center gap-1.5">
+              <XCircle className="w-3.5 h-3.5 shrink-0" />
+              <span>{offlineHtmlError}</span>
+            </div>
+          )}
+
+          {offlineHtmlPkg && (
+            <div className="rounded-lg bg-[#F0FDF4] border border-[#BBF7D0] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-xs">
+              <div className="flex items-center gap-2 text-[#15803D] min-w-0">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <div className="min-w-0">
+                  <div className="font-semibold truncate">{offlineHtmlPkg.filename}</div>
+                  <div className="text-[11px] text-[#166534]">
+                    文件大小 {formatOfflineFileSize(offlineHtmlPkg.sizeBytes)} ·{' '}
+                    {offlineHtmlPkg.includesLocalData
+                      ? `已嵌入 ${offlineHtmlPkg.seededKeysCount} 项本地数据快照`
+                      : '纯净无个人数据版'}
+                  </div>
+                </div>
+              </div>
+              <a
+                href={offlineHtmlPkg.downloadUrl}
+                download={offlineHtmlPkg.filename}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#16A34A] hover:bg-[#15803D] text-white font-semibold shrink-0 transition-colors"
+              >
+                <Download className="w-3.5 h-3.5" />
+                直接下载链接
+              </a>
             </div>
           )}
         </section>

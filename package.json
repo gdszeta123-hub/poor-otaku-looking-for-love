@@ -12,6 +12,8 @@
     "start": "node server.ts",
     "start:prod": "tsx server.ts --prod",
     "build": "vite build",
+    "build-offline": "NODE_ENV=production vite build --mode offline",
+    "build:ios-html": "vite build --config vite.ios.config.ts",
     "preview": "vite preview",
     "verify": "npm run lint && npm run build",
     "package:bundle": "node scripts/build-share-bundle.mjs",
