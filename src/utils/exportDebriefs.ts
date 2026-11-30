@@ -291,6 +291,8 @@ export async function exportDebriefsAsPdf(
     }
   };
 
+  const maybeMask = (value: string) => (anonymize ? sanitizeTextForPrivacy(value) : value);
+
   const drawWrappedText = (
     text: string,
     opts: {
@@ -304,7 +306,7 @@ export async function exportDebriefsAsPdf(
     const x = opts.x ?? MARGIN_X;
     const maxWidth = opts.maxWidth ?? CONTENT_WIDTH - (x - MARGIN_X);
     ctx.font = opts.font;
-    const lines = wrapCanvasText(ctx, text, maxWidth);
+    const lines = wrapCanvasText(ctx, maybeMask(text), maxWidth);
     for (const line of lines) {
       ensureSpace(opts.lineHeight);
       ctx.font = opts.font;
@@ -473,8 +475,8 @@ export async function exportDebriefsAsPdf(
     }
 
     // Next recommended stage & homework callout box
-    const homeworkText = `本周现实作业：${item.realLifeHomework || '暂无'}`;
-    const nextStageText = `推荐下一阶段：${item.nextRecommendedStage || '按当前节奏巩固'}`;
+    const homeworkText = maybeMask(`本周现实作业：${item.realLifeHomework || '暂无'}`);
+    const nextStageText = maybeMask(`推荐下一阶段：${item.nextRecommendedStage || '按当前节奏巩固'}`);
     ctx.font = `500 21px ${FONT_STACK}`;
     const wrappedNext = wrapCanvasText(ctx, nextStageText, CONTENT_WIDTH - 48);
     const wrappedHw = wrapCanvasText(ctx, homeworkText, CONTENT_WIDTH - 48);

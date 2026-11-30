@@ -41,6 +41,7 @@ const EXCLUDE_SEGMENTS = new Set([
 
 const SECRET_PATTERNS = [
   { name: 'Google API Key', regex: /AIza[0-9A-Za-z_-]{35}/ },
+  { name: 'Anthropic API Key', regex: /\bsk-ant-[A-Za-z0-9_-]{20,}\b/ },
   { name: 'OpenAI/DeepSeek Secret Key', regex: /\bsk-[A-Za-z0-9_-]{24,}\b/ },
   { name: 'GitHub PAT', regex: /\bghp_[A-Za-z0-9]{30,}\b/ },
   { name: 'Preview Workspace URL', regex: /https?:\/\/ais-(?:dev|pre)-[a-z0-9-]+\.[a-z0-9.-]+/i },

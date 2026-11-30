@@ -530,6 +530,10 @@ export function buildOfflineSingleHtml(
   html = html.replace('</head>', () => `    ${loaderHeadStyle}\n  </head>`);
   html = html.replace(/<body([^>]*)>/i, (_match, attrs: string) => `<body${attrs}>\n    ${loaderOverlayMarkup}`);
 
+  // Strip web pre-rendered shell styles/markup in single-file offline build (which uses its own progressive overlay)
+  html = html.replace(/<style id=["']tongpin-prerender-shell-style["']>[\s\S]*?<\/style>\s*/gi, '');
+  html = html.replace(/<!-- TONGPIN_PRERENDER_SHELL_START -->[\s\S]*?<!-- TONGPIN_PRERENDER_SHELL_END -->/g, '');
+
   // Ensure the offline seed slot marker exists right after <div id="root"></div>
   if (!html.includes('<!-- TONGPIN_OFFLINE_SEED_SLOT -->')) {
     html = html.replace(
@@ -723,6 +727,8 @@ export default defineConfig(({ mode }) => {
           'pwa-192x192.png',
           'pwa-512x512.png',
           'pwa-maskable-512x512.png',
+          'offline.html',
+          'sw-fallback-guard.js',
         ],
         manifest: {
           id: '/',
@@ -758,10 +764,52 @@ export default defineConfig(({ mode }) => {
           ],
         },
         workbox: {
+          cleanupOutdatedCaches: true,
+          clientsClaim: true,
+          skipWaiting: true,
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
-          navigateFallbackDenylist: [/^\/api\//],
+          globPatterns: ['**/*.{js,css,html,ico,png,svg,webp,woff,woff2}'],
+          navigateFallback: '/index.html',
+          navigateFallbackDenylist: [/^\/api\//, /\/[^/?]+\.[^/]+$/],
+          importScripts: ['/sw-fallback-guard.js'],
           runtimeCaching: [
+            {
+              urlPattern: ({ url, request }) =>
+                request.method === 'GET' &&
+                url.origin === self.location.origin &&
+                /^\/api\/(skill\/catalog|skill\/doc|hobby-kb\/catalog|engine\/status)/.test(
+                  url.pathname
+                ),
+              handler: 'NetworkFirst',
+              options: {
+                cacheName: 'tongpin-readonly-api-cache',
+                networkTimeoutSeconds: 3,
+                expiration: {
+                  maxEntries: 60,
+                  maxAgeSeconds: 60 * 60 * 24 * 7,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+            {
+              urlPattern: ({ url, request }) =>
+                request.method === 'GET' &&
+                url.origin === self.location.origin &&
+                /\.(?:png|jpe?g|webp|svg|ico)$/i.test(url.pathname),
+              handler: 'StaleWhileRevalidate',
+              options: {
+                cacheName: 'tongpin-media-assets-cache',
+                expiration: {
+                  maxEntries: 80,
+                  maxAgeSeconds: 60 * 60 * 24 * 30,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
               handler: 'CacheFirst',

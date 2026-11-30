@@ -362,6 +362,36 @@ export interface OfflineBodyLanguageFeedback {
   awkwardRecoveryOptions?: AwkwardRecoveryOption[];
 }
 
+export interface OfflineEnvironmentHook {
+  elementType: string;
+  observationDetail: string;
+  topicPrompt: string;
+  bodyLanguageCue: string;
+  whyItWorks: string;
+}
+
+export interface OfflineEnvironmentObserveResult {
+  sceneSnapshot: string;
+  hooks: OfflineEnvironmentHook[];
+  usedModel?: string;
+  fallbackTriggered?: boolean;
+}
+
+export interface MaleOfflineApproachProfile {
+  primaryTraitId: PersonalityTraitId;
+  primaryTraitLabel: string;
+  initialResistance: number; // 0-100 初始抗拒度
+  resistanceLevelLabel: '高防备' | '中度戒备' | '礼貌观望';
+  initialDistanceSignal: OfflineDistanceSignal;
+  initialAffinity: number;
+  initialMoodLabel: string;
+  stateObservation: string;
+  openingInductionTitle: string;
+  openingInductionPrompt: string;
+  recommendedOpenerLine: string;
+  avoidPitfall: string;
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'persona' | 'system';
@@ -383,6 +413,19 @@ export interface ChatMessage {
   offlineBodyLanguage?: OfflineBodyLanguageFeedback;
   coachAnalysis?: CoachAnalysis;
   twistEvent?: RandomEventTwist;
+}
+
+export interface ConversationRollingSummary {
+  summaryText: string;
+  keyFacts: string[];
+  emotionalArc: string;
+  openThreads: string[];
+  avoidNotes: string[];
+  summarizedMessageCount: number;
+  summarizedTurnCount: number;
+  lastSummarizedMessageId: string;
+  updatedAt: string;
+  usedModel?: string;
 }
 
 export interface WebIntelSource {

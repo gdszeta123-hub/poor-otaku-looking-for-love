@@ -99,7 +99,7 @@ export function GuidedInitPanel({
                 <span className="text-[11px] font-mono-num font-semibold text-[#64748B]">02</span>
                 <span className="text-xs font-semibold text-[#111827]">调整演练阶段</span>
               </div>
-              <div className="mt-0.5 text-[11px] text-[#526071] truncate">
+              <div className="mt-0.5 text-[11px] text-[#526071] leading-snug">
                 0{stage.order}. {stage.shortName}
                 {activeScript ? ` · ${activeScript.shortTitle}` : ` · ${stage.objective}`}
               </div>
@@ -202,7 +202,7 @@ export function GuidedInitPanel({
                 <p className="mt-1.5 text-xs font-medium text-[#111827]">
                   0{stage.order}. {stage.shortName}
                 </p>
-                <p className="mt-1 text-xs text-[#64748B] leading-relaxed line-clamp-2">
+                <p className="mt-1 text-xs text-[#64748B] leading-relaxed">
                   {stage.objective}
                 </p>
               </div>

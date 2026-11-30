@@ -18,8 +18,10 @@ import {
   getRuntimeApiConfig,
   getServerSecretStatus,
   learnLiveWebIntel,
+  observeOfflineEnvironment,
   resetRuntimeApiConfig,
   runSimulationTurn,
+  summarizeConversationHistory,
   syncHobbyKnowledgeLive,
   testEngineConnection,
   triggerRandomEvent,
@@ -31,23 +33,52 @@ import {
   buildOrReadOfflineSingleHtml,
   getOfflineBundleInfo,
 } from './server/offlineBundleBuilder.ts';
+import { sanitizeConversationSummary } from './src/utils/conversationWindow.ts';
 import type {
   ApiEngineId,
+  ChatMessage,
   HobbyKnowledgeEntry,
   ModelCatalogTarget,
   ToneStyleId,
 } from './src/types/training.ts';
 
-function logSafeServerError(routeLabel: string, err: unknown): void {
-  const raw = err instanceof Error ? err.message : String(err ?? 'Unknown error');
-  const redacted = raw
+function redactSensitiveErrorText(raw: string): string {
+  return raw
     .replace(/AIza[0-9A-Za-z_-]{20,}/g, '[REDACTED_KEY]')
+    .replace(/sk-ant-[0-9A-Za-z_-]{12,}/g, '[REDACTED_KEY]')
     .replace(/sk-[0-9A-Za-z_-]{12,}/g, '[REDACTED_KEY]')
+    .replace(/ghp_[0-9A-Za-z]{20,}/g, '[REDACTED_KEY]')
+    .replace(/Bearer\s+[A-Za-z0-9._-]{12,}/gi, 'Bearer [REDACTED_TOKEN]')
+    .replace(/([?&]key=)[^&\s]+/gi, '$1[REDACTED_KEY]')
     .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[REDACTED_EMAIL]')
     .replace(/(?<!\d)1[3-9]\d{9}(?!\d)/g, '[REDACTED_PHONE]')
-    .replace(/\b[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx]\b/g, '[REDACTED_ID]')
-    .slice(0, 220);
+    .replace(/\b[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx]\b/g, '[REDACTED_ID]');
+}
+
+function logSafeServerError(routeLabel: string, err: unknown): void {
+  const raw = err instanceof Error ? err.message : String(err ?? 'Unknown error');
+  const redacted = redactSensitiveErrorText(raw).slice(0, 220);
   console.error(`${routeLabel} ${redacted}`);
+}
+
+function isAllowedPrivateLanOrigin(origin: string): boolean {
+  try {
+    const parsed = new URL(origin);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    return (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '::1' ||
+      host.startsWith('192.168.') ||
+      host.startsWith('10.') ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
+      /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host) ||
+      host.endsWith('.local')
+    );
+  } catch {
+    return false;
+  }
 }
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -138,17 +169,61 @@ function extractErrorMessage(err: unknown): { status: number; message: string; c
         '上游模型网关暂时返回了异常页面，请稍后重试或切换至备用通道。',
     };
   }
+  const safeMessage = redactSensitiveErrorText(raw).slice(0, 240);
   return {
     status: 500,
     code: 'INTERNAL_ERROR',
-    message: raw || '服务端处理请求时发生未知错误，请稍后重试。',
+    message: safeMessage || '服务端处理请求时发生未知错误，请稍后重试。',
   };
 }
 
 async function startServer() {
   const app = express();
   const httpServer = http.createServer(app);
+  app.disable('x-powered-by');
   app.use(express.json({ limit: '2mb' }));
+
+  // Baseline privacy & browser security headers (intentionally omits X-Frame-Options for iframe compatibility)
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    if (req.path.startsWith('/api/')) {
+      res.setHeader('Cache-Control', 'no-store');
+    }
+    next();
+  });
+
+  // Scoped CORS for same-LAN devices and iOS single-file offline HTML (when LAN mode HOST=0.0.0.0 is enabled)
+  app.use('/api', (req, res, next) => {
+    const origin = req.headers.origin;
+    if (typeof origin === 'string' && origin.length > 0) {
+      const isPrivateOrigin = isAllowedPrivateLanOrigin(origin);
+      const isIosFileOriginInLanMode =
+        origin === 'null' &&
+        HOST === '0.0.0.0' &&
+        (req.headers['x-tongpin-client'] === 'ios-offline' ||
+          (req.method === 'OPTIONS' &&
+            String(req.headers['access-control-request-headers'] || '')
+              .toLowerCase()
+              .includes('x-tongpin-client')));
+
+      if (isPrivateOrigin || isIosFileOriginInLanMode) {
+        res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Vary', 'Origin');
+        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, OPTIONS');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Tongpin-Client');
+        if (req.method === 'OPTIONS') {
+          res.status(204).end();
+          return;
+        }
+      } else if (req.method === 'OPTIONS') {
+        res.status(403).json({ error: '跨域来源未获授权。' });
+        return;
+      }
+    }
+    next();
+  });
 
   // Health check endpoint
   app.get('/api/health', (_req, res) => {
@@ -325,6 +400,7 @@ async function startServer() {
         userMessageType,
         wasDoubleTextDuringBusy,
         offlineApproachPhase,
+        conversationSummary,
       } = req.body ?? {};
 
       if (!userProfile || !persona || !userMessage || typeof userMessage !== 'string') {
@@ -375,11 +451,81 @@ async function startServer() {
         userMessageType: sanitizedMsgType,
         wasDoubleTextDuringBusy: Boolean(wasDoubleTextDuringBusy),
         offlineApproachPhase: sanitizedApproachPhase,
+        conversationSummary: sanitizeConversationSummary(conversationSummary),
       });
 
       res.json(result);
     } catch (err) {
       logSafeServerError('[POST /api/chat/turn]', err);
+      const e = extractErrorMessage(err);
+      res.status(e.status).json({ error: e.message, code: e.code });
+    }
+  });
+
+  // 4a. Sliding-Window Lightweight Conversation Summarization (长对话早期记忆压缩)
+  app.post('/api/chat/summarize', async (req, res) => {
+    try {
+      const {
+        userProfile,
+        persona,
+        stageName,
+        previousSummary,
+        messagesToSummarize,
+        lastSummarizedMessageId,
+        summarizedMessageCount,
+        summarizedTurnCount,
+        apiEngine,
+      } = req.body ?? {};
+
+      if (
+        !userProfile ||
+        !persona ||
+        !Array.isArray(messagesToSummarize) ||
+        messagesToSummarize.length === 0
+      ) {
+        res.status(400).json({ error: '缺少需要压缩摘要的对话片段或角色上下文。' });
+        return;
+      }
+
+      const safeMessages = (messagesToSummarize as ChatMessage[])
+        .filter(
+          (m) =>
+            m &&
+            (m.role === 'user' || m.role === 'persona' || m.role === 'system') &&
+            typeof m.text === 'string' &&
+            m.text.trim().length > 0
+        )
+        .slice(0, 40);
+
+      if (safeMessages.length === 0) {
+        res.status(400).json({ error: '没有可压缩的有效对话消息。' });
+        return;
+      }
+
+      const result = await summarizeConversationHistory({
+        userProfile,
+        persona,
+        stageName: typeof stageName === 'string' ? stageName.slice(0, 60) : '模拟对话演练',
+        previousSummary: sanitizeConversationSummary(previousSummary),
+        messagesToSummarize: safeMessages,
+        lastSummarizedMessageId:
+          typeof lastSummarizedMessageId === 'string'
+            ? lastSummarizedMessageId.slice(0, 80)
+            : safeMessages[safeMessages.length - 1]?.id || '',
+        summarizedMessageCount:
+          typeof summarizedMessageCount === 'number' && Number.isFinite(summarizedMessageCount)
+            ? Math.max(safeMessages.length, Math.min(999, Math.round(summarizedMessageCount)))
+            : safeMessages.length,
+        summarizedTurnCount:
+          typeof summarizedTurnCount === 'number' && Number.isFinite(summarizedTurnCount)
+            ? Math.max(0, Math.min(999, Math.round(summarizedTurnCount)))
+            : safeMessages.filter((m) => m.role === 'user').length,
+        apiEngine: sanitizeEngine(apiEngine),
+      });
+
+      res.json(result);
+    } catch (err) {
+      logSafeServerError('[POST /api/chat/summarize]', err);
       const e = extractErrorMessage(err);
       res.status(e.status).json({ error: e.message, code: e.code });
     }
@@ -488,6 +634,7 @@ async function startServer() {
         difficultyBoost,
         customHobbyKnowledge,
         offlineApproachPhase,
+        conversationSummary,
       } = req.body ?? {};
       if (!userProfile || !persona) {
         res.status(400).json({ error: '缺少用户档案或模拟对象信息。' });
@@ -514,6 +661,7 @@ async function startServer() {
           ? (customHobbyKnowledge as HobbyKnowledgeEntry[]).slice(0, 40)
           : undefined,
         offlineApproachPhase: sanitizedApproachPhase,
+        conversationSummary: sanitizeConversationSummary(conversationSummary),
       });
       res.json(result);
     } catch (err) {
@@ -572,6 +720,59 @@ async function startServer() {
     }
   });
 
+  // 5c. Stage 00 Dynamic Offline Environment Observation (动态生成3个外部环境话题引子：人群/Cosplay特征/漫展摊位等)
+  app.post('/api/chat/observe-environment', async (req, res) => {
+    try {
+      const {
+        userProfile,
+        persona,
+        stageName,
+        openingContext,
+        history,
+        offlineApproachPhase,
+        activeScript,
+        previousHooks,
+        difficultyBoost,
+        apiEngine,
+        customHobbyKnowledge,
+        conversationSummary,
+      } = req.body ?? {};
+      if (!userProfile || !persona) {
+        res.status(400).json({ error: '缺少用户档案或模拟对象信息。' });
+        return;
+      }
+      const sanitizedPhase: 'observe' | 'initiate' | 'exit' | undefined =
+        offlineApproachPhase === 'observe' ||
+        offlineApproachPhase === 'initiate' ||
+        offlineApproachPhase === 'exit'
+          ? offlineApproachPhase
+          : undefined;
+      const result = await observeOfflineEnvironment({
+        userProfile,
+        persona,
+        stageName: typeof stageName === 'string' ? stageName.slice(0, 60) : '00. 陌生搭讪',
+        openingContext: typeof openingContext === 'string' ? openingContext.slice(0, 420) : undefined,
+        history: Array.isArray(history) ? history.slice(-12) : [],
+        offlineApproachPhase: sanitizedPhase,
+        activeScript: activeScript && typeof activeScript === 'object' ? activeScript : null,
+        previousHooks: Array.isArray(previousHooks)
+          ? previousHooks.filter((s): s is string => typeof s === 'string').slice(0, 6)
+          : undefined,
+        difficultyBoost: Boolean(difficultyBoost),
+        apiEngine: sanitizeEngine(apiEngine),
+        customHobbyKnowledge: Array.isArray(customHobbyKnowledge)
+          ? (customHobbyKnowledge as HobbyKnowledgeEntry[]).slice(0, 40)
+          : undefined,
+        conversationSummary: sanitizeConversationSummary(conversationSummary),
+      });
+      res.json(result);
+    } catch (err) {
+      logSafeServerError('[POST /api/chat/observe-environment]', err);
+      const e = extractErrorMessage(err);
+      res.status(e.status).json({ error: e.message, code: e.code });
+    }
+  });
+
   // 6. Post-Session Deep Debrief Summary
   app.post('/api/chat/debrief', async (req, res) => {
     try {
@@ -585,6 +786,8 @@ async function startServer() {
         notes,
         apiEngine,
         difficultyBoost,
+        conversationSummary,
+        totalTurnsCount,
       } = req.body ?? {};
       if (!userProfile || !persona || !Array.isArray(history)) {
         res.status(400).json({ error: '缺少复盘所需的对话上下文。' });
@@ -605,6 +808,11 @@ async function startServer() {
         scenarioTitle: typeof scenarioTitle === 'string' ? scenarioTitle.slice(0, 80) : undefined,
         finalAffinity: typeof finalAffinity === 'number' ? finalAffinity : 50,
         history,
+        conversationSummary: sanitizeConversationSummary(conversationSummary),
+        totalTurnsCount:
+          typeof totalTurnsCount === 'number' && Number.isFinite(totalTurnsCount)
+            ? Math.max(0, Math.min(999, Math.round(totalTurnsCount)))
+            : undefined,
         notes: safeNotes,
         apiEngine: sanitizeEngine(apiEngine),
         difficultyBoost: Boolean(difficultyBoost),

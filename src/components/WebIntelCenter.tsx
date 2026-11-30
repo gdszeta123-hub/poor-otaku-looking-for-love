@@ -33,6 +33,7 @@ import {
   deduplicateWebIntelItems,
   matchPresetForIntelItem,
 } from '../utils/webIntelDedup';
+import { sanitizeExternalHttpUrl } from '../utils/privacyGuard';
 
 interface WebIntelCenterProps {
   intelItems: WebIntelItem[];
@@ -403,18 +404,31 @@ export function WebIntelCenter({
           >
             <div className="text-xs text-[#64748B] mb-2">实时联网参考来源</div>
             <div className="flex flex-wrap gap-x-5 gap-y-2">
-              {item.sources.map((src, idx) => (
-                <a
-                  key={idx}
-                  href={src.uri}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 text-xs text-[#2554C7] hover:underline max-w-full sm:max-w-xs truncate"
-                >
-                  <ExternalLink className="w-3 h-3 shrink-0" />
-                  <span className="truncate">{src.title}</span>
-                </a>
-              ))}
+              {item.sources.map((src, idx) => {
+                const safeUri = sanitizeExternalHttpUrl(src.uri);
+                if (!safeUri) {
+                  return (
+                    <span
+                      key={idx}
+                      className="inline-flex items-center gap-1 text-xs text-[#64748B] max-w-full sm:max-w-xs truncate"
+                    >
+                      <span className="truncate">{src.title}</span>
+                    </span>
+                  );
+                }
+                return (
+                  <a
+                    key={idx}
+                    href={safeUri}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-xs text-[#2554C7] hover:underline max-w-full sm:max-w-xs truncate"
+                  >
+                    <ExternalLink className="w-3 h-3 shrink-0" />
+                    <span className="truncate">{src.title}</span>
+                  </a>
+                );
+              })}
             </div>
           </div>
         )}

@@ -12,6 +12,7 @@ import type {
   CoachAnalysis,
   CompatProviderPreset,
   CompatProviderPresetId,
+  ConversationRollingSummary,
   EngineOptionInfo,
   EngineTestResult,
   HobbyKnowledgeEntry,
@@ -20,6 +21,7 @@ import type {
   OfflineApproachPhaseId,
   OfflineBodyLanguageFeedback,
   OfflineDistanceSignal,
+  OfflineEnvironmentHook,
   Persona,
   ProfileDiagnosis,
   RandomEventTwist,
@@ -41,6 +43,7 @@ import type {
 import { getToneStyleOption } from '../src/data/presets.ts';
 import {
   formatPersonaTraitsForPrompt,
+  getMaleOfflineApproachProfile,
   getPersonalityTrait,
   inferTraitsFromPersona,
   resolvePersonaTraits,
@@ -53,6 +56,7 @@ import {
   findSyncedHobbyEntry,
   upsertSyncedHobbyEntries,
 } from './hobbyFactBase.ts';
+import { formatConversationSummaryBlock } from '../src/utils/conversationWindow.ts';
 
 const PRIMARY_GEMINI_MODEL = 'gemini-4-hydrogen';
 const FAST_GEMINI_MODEL = 'gemini-3.1-flash-lite';
@@ -148,6 +152,28 @@ function extractSafeHost(rawUrl?: string): string | null {
   } catch {
     return null;
   }
+}
+
+function sanitizeSafeExternalUri(rawUrl?: string): string | null {
+  if (!rawUrl || typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.length > 2048) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    return parsed.href;
+  } catch {
+    return null;
+  }
+}
+
+function redactPossibleSecrets(text: string): string {
+  return text
+    .replace(/AIza[0-9A-Za-z_-]{20,}/g, '[REDACTED_KEY]')
+    .replace(/sk-ant-[0-9A-Za-z_-]{12,}/g, '[REDACTED_KEY]')
+    .replace(/sk-[0-9A-Za-z_-]{12,}/g, '[REDACTED_KEY]')
+    .replace(/Bearer\s+[A-Za-z0-9._-]{12,}/gi, 'Bearer [REDACTED_TOKEN]')
+    .replace(/([?&]key=)[^&\s]+/gi, '$1[REDACTED_KEY]');
 }
 
 export function getCompatProviderPresets(): CompatProviderPreset[] {
@@ -566,12 +592,13 @@ async function fetchLiveWebSearchResults(
       const descMatch = itemXml.match(/<description>([\s\S]*?)<\/description>/);
       const pubDateMatch = itemXml.match(/<pubDate>([\s\S]*?)<\/pubDate>/);
       const title = titleMatch ? decodeXmlEntities(titleMatch[1]) : '';
-      const uri = linkMatch ? decodeXmlEntities(linkMatch[1]) : '';
+      const rawUri = linkMatch ? decodeXmlEntities(linkMatch[1]) : '';
+      const safeUri = sanitizeSafeExternalUri(rawUri);
       const desc = descMatch ? decodeXmlEntities(descMatch[1]) : '';
       const pubDate = pubDateMatch ? decodeXmlEntities(pubDateMatch[1]) : '';
       const snippet = [pubDate ? `发布时间：${pubDate}` : '', desc].filter(Boolean).join('；');
-      if (title && uri) {
-        results.push({ title, uri, snippet });
+      if (title && safeUri) {
+        results.push({ title, uri: safeUri, snippet });
       }
     }
     return results;
@@ -1021,7 +1048,7 @@ function classifyPingError(err: unknown): {
   keyValid: boolean;
   modelReachable: boolean;
 } {
-  const raw = err instanceof Error ? err.message : '通道连通性检测失败';
+  const raw = redactPossibleSecrets(err instanceof Error ? err.message : '通道连通性检测失败');
   const lower = raw.toLowerCase();
 
   if (raw.includes('尚未配置') || raw.includes('未填写模型')) {
@@ -1536,6 +1563,7 @@ export async function runSimulationTurn(params: {
   userMessageType?: 'text' | 'sticker' | 'voice';
   wasDoubleTextDuringBusy?: boolean;
   offlineApproachPhase?: OfflineApproachPhaseId;
+  conversationSummary?: ConversationRollingSummary | null;
 }): Promise<{
   personaReply: string;
   personaReplyBubbles: string[];
@@ -1566,6 +1594,14 @@ export async function runSimulationTurn(params: {
   const isStrangerApproach = params.stageId === 'stranger_approach';
   const activeTraits = resolvePersonaTraits(params.persona);
   const traitsPromptBlock = formatPersonaTraitsForPrompt(params.persona);
+  const maleOfflineProfile =
+    isStrangerApproach && !g.isFemaleUser
+      ? getMaleOfflineApproachProfile(params.persona, {
+          difficultyBoost: isDifficultyBoosted,
+          venueLabel: params.activeScript?.location,
+          primaryGame: params.persona.favoriteGames?.[0],
+        })
+      : null;
 
   const historyText = params.history
     .slice(-14)
@@ -1606,10 +1642,14 @@ ${
         ? '「01. 环境观察 → 首次破冰」—— 这是用户观察完现场细节后迈出的第一步，请严格体现陌生人初遇的真实心理防线与第一反应（先看是否自然、不油腻、有距离感）。'
         : '「02. 话题启动」—— 用户正在借漫展/展台/快闪店/聚会的具体细节打开话题、建立同好舒适度，请结合当下场景给出真实自然的面对面回应与肢体信号变化。'
   }
-- 【性别互动视角】：${
+- 【性别互动视角与性格初始抗拒度】：${
     g.isFemaleUser
       ? '当前为女生版（用户为女生、模拟对象为陌生男生）：男方在线下场景可保持礼貌绅士与清晰边界，根据女生的回应温度决定继续自然聊还是礼貌告辞。'
-      : '当前为男生版（用户为男生、模拟对象为陌生女生）：现实中男生主动搭讪居多，女生起初处于未主动搭话的观察状态；只有感受到真诚、松弛、低压力与安全距离时才逐步放松防备。'
+      : `当前为男生版（用户为男生、模拟对象为陌生女生）：现实中男生主动搭讪居多，开局由女生当下的非言语反应/状态作为起点。
+  * 当前主导性格标签：「${maleOfflineProfile?.primaryTraitLabel}」｜初始抗拒度：${maleOfflineProfile?.initialResistance}/100（${maleOfflineProfile?.resistanceLevelLabel}）
+  * 该性格适配破冰路径：${maleOfflineProfile?.openingInductionTitle}（${maleOfflineProfile?.openingInductionPrompt}）
+  * 该性格高危雷区：${maleOfflineProfile?.avoidPitfall}
+  * 请严格按此初始抗拒度与性格反应演戏：抗拒度越高（如社恐/慢热/御姐），越不会对平庸或突兀的搭话立刻热情；只有当男生借现场环境/周边自然切入且顺应她性格节奏时，才逐步降低戒备、提高 socialComfort。`
   }
 - 【必填 offlineBodyLanguage 现场肢体与解围分支】：在 Stage 00 必须填写 \`offlineBodyLanguage\` 对象：
   * \`postureCue\`：1句真实可观察到的对方当下肢体与表情反馈（如站姿朝向、眼神停留、脚尖方向、是否收紧包带或停下刷手机）。
@@ -1661,7 +1701,7 @@ ${formatUserProfilePrompt(params.userProfile)}
 
 ${traitsPromptBlock}
 
-【对话历史】
+${formatConversationSummaryBlock(params.conversationSummary)}【近期对话历史（滑动窗口原文）】
 ${historyText}
 
 【用户最新发出的消息】
@@ -2192,6 +2232,7 @@ export async function generateReplyAssist(params: {
   difficultyBoost?: boolean;
   customHobbyKnowledge?: HobbyKnowledgeEntry[];
   offlineApproachPhase?: OfflineApproachPhaseId;
+  conversationSummary?: ConversationRollingSummary | null;
 }): Promise<{
   primaryStrategy: string;
   options: ReplyOption[];
@@ -2255,7 +2296,7 @@ ${params.persona.name}（${params.persona.mbti}，喜欢：${params.persona.favo
 ${hasCustomTone ? `【当前演练对方语调风格】${toneOption.label}（${toneOption.shortDesc}）—— 请让生成的话术更贴合与该语调风格对象互动的节奏。` : ''}
 ${isDifficultyBoosted ? '【当前已开启「难度增强」高防御挑战】对方防备心更重且更易设限，请务必给出低需求感、不卑不亢、尊重边界、不易触发防御的高质感回复。' : ''}
 
-【当前聊天记录】
+${formatConversationSummaryBlock(params.conversationSummary)}【当前聊天记录】
 ${historyText}
 
 ${params.draftHint ? `【用户自己想说但拿不准的草稿】\n${params.draftHint}` : ''}
@@ -2538,6 +2579,366 @@ ${previousOpenersHint}
   };
 }
 
+export async function observeOfflineEnvironment(params: {
+  userProfile: UserProfile;
+  persona: Persona;
+  stageName: string;
+  openingContext?: string;
+  history: ChatMessage[];
+  offlineApproachPhase?: OfflineApproachPhaseId;
+  activeScript?: {
+    title: string;
+    location: string;
+    atmosphere: string;
+    summary?: string;
+    coachingTip?: string;
+  } | null;
+  previousHooks?: string[];
+  difficultyBoost?: boolean;
+  apiEngine?: ApiEngineId;
+  customHobbyKnowledge?: HobbyKnowledgeEntry[];
+  conversationSummary?: ConversationRollingSummary | null;
+}): Promise<{
+  sceneSnapshot: string;
+  hooks: OfflineEnvironmentHook[];
+  usedModel: string;
+  fallbackTriggered: boolean;
+}> {
+  const g = getGenderContext(params.userProfile);
+  const activeTraits = resolvePersonaTraits(params.persona);
+  const maleProfile = !g.isFemaleUser
+    ? getMaleOfflineApproachProfile(params.persona, {
+        difficultyBoost: Boolean(params.difficultyBoost),
+        venueLabel: params.activeScript?.location,
+        primaryGame: params.persona.favoriteGames?.[0],
+      })
+    : null;
+
+  const recentDialogue = params.history
+    .slice(-8)
+    .map((m) =>
+      m.role === 'system'
+        ? `[场景] ${m.text}`
+        : `${m.role === 'user' ? params.userProfile.nickname : params.persona.name}：${m.text}`
+    )
+    .join('\n');
+
+  const verifiedHobbyContext = await buildVerifiedHobbyContext({
+    personaGames: params.persona.favoriteGames,
+    personaInterests: params.persona.otherInterests,
+    userGames: params.userProfile.favoriteGames,
+    userInterests: params.userProfile.otherHobbies,
+    userMessage: [params.openingContext, params.activeScript?.title, params.activeScript?.location]
+      .filter(Boolean)
+      .join(' '),
+    historySnippet: recentDialogue.slice(-400),
+    customKnowledgeEntries: params.customHobbyKnowledge,
+    enableLiveLookup: false,
+  });
+
+  const venueRaw = `${params.activeScript?.title || ''} ${params.activeScript?.location || ''} ${params.openingContext || ''}`;
+  const elementGuidance = /聚会|桌游/.test(venueRaw)
+    ? '分别聚焦 3 个不同环境要素：例如「同桌人群氛围」、「桌面道具/规则卡」、「饮品与个人小挂件」'
+    : /快闪|书店|画展/.test(venueRaw)
+      ? '分别聚焦 3 个不同环境要素：例如「店内人群氛围」、「联名陈列/装潢特征」、「货架摊位与限定周边」'
+      : /长队|试玩|游戏展/.test(venueRaw)
+        ? '分别聚焦 3 个不同环境要素：例如「排队人群动态」、「展台 Cosplay / 大屏实机特征」、「周边摊位与打卡点」'
+        : '分别聚焦 3 个不同环境要素：「现场人群」、「Cosplay 特征」、「漫展摊位」';
+
+  const avoidPrevious =
+    params.previousHooks && params.previousHooks.length > 0
+      ? `\n【已经观察过的旧引子（请换全新细节与全新切入角度，不要重复）】\n${params.previousHooks
+          .slice(0, 6)
+          .map((line, i) => `${i + 1}. ${line}`)
+          .join('\n')}`
+      : '';
+
+  const { rawText, usedModel, fallbackTriggered } = await generateWithEngine(
+    params.apiEngine || 'auto',
+    {
+      contents: `当前演练：${params.stageName}（${g.editionLabel}）
+【当前线下场景】
+${params.activeScript ? `剧本：${params.activeScript.title}（地点：${params.activeScript.location}；氛围：${params.activeScript.atmosphere}）\n` : ''}${params.openingContext ? `现场背景：${params.openingContext}\n` : ''}当前子阶段：${params.offlineApproachPhase === 'exit' ? '礼貌撤离' : params.offlineApproachPhase === 'initiate' ? '话题启动/交流中' : '环境观察'}
+
+【模拟对象特征】
+网名：${params.persona.name}（${g.targetRole}，${params.persona.mbti}，常玩：${(params.persona.favoriteGames || []).join('、')}，兴趣：${(params.persona.otherInterests || []).join('、')}）
+性格标签：${activeTraits.map((t) => t.label).join('、')}
+${
+  maleProfile
+    ? `男生视角初始抗拒度：${maleProfile.initialResistance}%（${maleProfile.resistanceLevelLabel}）｜推荐诱导：${maleProfile.openingInductionTitle}｜避坑：${maleProfile.avoidPitfall}`
+    : ''
+}
+
+${formatConversationSummaryBlock(params.conversationSummary)}【最近现场记录】
+${recentDialogue || '刚刚抵达现场，准备先观察周围环境寻找外部破冰引子。'}
+
+${verifiedHobbyContext}${avoidPrevious}
+
+请以“现实线下社交教练”的视角，帮学员环顾当前漫展/线下活动环境，动态生成 **恰好 3 个** 可以拿来自然破冰或自然转场的**外部环境话题引子**：
+1. 3 个引子必须${elementGuidance}，严格做到彼此维度不重复！
+2. 每个引子都要把注意力先放在“外部环境细节”（而不是直盯着对方的脸或查户口），让陌生人感到零压迫、好接话。
+3. 结合 ${params.persona.name} 的性格标签（${activeTraits.map((t) => t.label).join('、')}）与游戏/同好背景定制自然口语话术（16–42 字），严禁第一句生硬要微信，严禁油腻吹捧外貌或编造虚假游戏设定。
+4. 为每条提供具体的视线/站位配合提示 \`bodyLanguageCue\`（14–30 字）与简短原理 \`whyItWorks\`（24 字以内）。`,
+      config: {
+        systemInstruction:
+          '你是线下社交环境观察教练。你擅长引导学员在漫展、游戏展、快闪店或线下聚会中捕捉“人群、Cosplay 特征、漫展摊位、展台布景”等外部环境细节，转化为低压力、有画面感、极易接话的面对面破冰引子。严格输出合法 JSON。',
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            sceneSnapshot: {
+              type: Type.STRING,
+              description: '1句此刻环顾周围环境的氛围总览（24-48字，富有现场画面感）。',
+            },
+            hooks: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  elementType: {
+                    type: Type.STRING,
+                    description: '环境维度短标签（3-7字），如：现场人群、Cosplay 特征、漫展摊位',
+                  },
+                  observationDetail: {
+                    type: Type.STRING,
+                    description: '你刚观察到的具体现场环境细节（18-42字），客观有画面感',
+                  },
+                  topicPrompt: {
+                    type: Type.STRING,
+                    description: '借此外部细节自然说出的破冰/转场口语引子（16-42字），零压迫不油腻',
+                  },
+                  bodyLanguageCue: {
+                    type: Type.STRING,
+                    description: '说出这句时的视线落点、站位角度或手势配合（14-30字）',
+                  },
+                  whyItWorks: {
+                    type: Type.STRING,
+                    description: '24字以内说明为何这个外部环境话题能让当前性格对象放松接话',
+                  },
+                },
+                required: [
+                  'elementType',
+                  'observationDetail',
+                  'topicPrompt',
+                  'bodyLanguageCue',
+                  'whyItWorks',
+                ],
+              },
+            },
+          },
+          required: ['sceneSnapshot', 'hooks'],
+        },
+      },
+    }
+  );
+
+  const parsed = JSON.parse(extractJsonBlock(rawText)) as {
+    sceneSnapshot?: string;
+    hooks?: OfflineEnvironmentHook[];
+  };
+
+  const defaultLabels = ['现场人群', 'Cosplay 特征', '漫展摊位'];
+  const cleanedHooks = (Array.isArray(parsed.hooks) ? parsed.hooks : [])
+    .filter(
+      (item) =>
+        item &&
+        typeof item.topicPrompt === 'string' &&
+        item.topicPrompt.trim().length > 0 &&
+        typeof item.observationDetail === 'string' &&
+        item.observationDetail.trim().length > 0
+    )
+    .slice(0, 3)
+    .map((item, idx) => ({
+      elementType: item.elementType?.trim().slice(0, 14) || defaultLabels[idx] || '环境细节',
+      observationDetail: item.observationDetail.trim().slice(0, 90),
+      topicPrompt: item.topicPrompt.trim().slice(0, 120),
+      bodyLanguageCue:
+        item.bodyLanguageCue?.trim().slice(0, 72) ||
+        '视线先自然投向现场环境细节，再侧头保持一臂距离微笑开口。',
+      whyItWorks:
+        item.whyItWorks?.trim().slice(0, 60) || '把焦点放在共享外部环境，零审视感更好接话。',
+    }));
+
+  if (cleanedHooks.length === 0) {
+    throw new Error('未能生成有效的现场环境观察话题，请点击「再观察一圈」重试。');
+  }
+
+  return {
+    sceneSnapshot:
+      parsed.sceneSnapshot?.trim().slice(0, 100) ||
+      '现场人流与展区节奏正热闹，周边摊位、人群动线与 Cosplay 亮点都是极佳的外部破冰锚点。',
+    hooks: cleanedHooks,
+    usedModel,
+    fallbackTriggered,
+  };
+}
+
+export async function summarizeConversationHistory(params: {
+  userProfile: UserProfile;
+  persona: Persona;
+  stageName: string;
+  previousSummary?: ConversationRollingSummary | null;
+  messagesToSummarize: ChatMessage[];
+  lastSummarizedMessageId: string;
+  summarizedMessageCount: number;
+  summarizedTurnCount: number;
+  apiEngine?: ApiEngineId;
+}): Promise<{
+  summary: ConversationRollingSummary;
+  usedModel: string;
+  fallbackTriggered: boolean;
+}> {
+  const g = getGenderContext(params.userProfile);
+  const previousBlock = params.previousSummary
+    ? `【此前已生成的早期记忆摘要（请在此基础上增量合并，不要丢失重要事实与约定）】
+- 脉络总览：${params.previousSummary.summaryText}
+- 关键事实：${params.previousSummary.keyFacts.join('；') || '无'}
+- 情绪走势：${params.previousSummary.emotionalArc || '平稳'}
+- 未完话题：${params.previousSummary.openThreads.join('；') || '无'}
+- 边界/雷区：${params.previousSummary.avoidNotes.join('；') || '无'}
+`
+    : '【此前尚无早期记忆摘要，这是本次演练的首次滑动窗口压缩】\n';
+
+  const chunkTranscript = params.messagesToSummarize
+    .slice(0, 40)
+    .map((m) => {
+      if (m.role === 'system') return `[场景] ${m.text.slice(0, 140)}`;
+      if (m.role === 'user') return `${params.userProfile.nickname || '学员'}：${m.text.slice(0, 220)}`;
+      return `${params.persona.name}：${m.text.slice(0, 220)}`;
+    })
+    .join('\n');
+
+  const prompt = `请作为轻量级对话记忆压缩引擎，将以下早期演练片段${params.previousSummary ? '与既有早期摘要增量合并' : '提炼'}为极紧凑、高保真的「关键信息摘要」，用于保障长对话（20轮以上）的记忆一致性并显著节省后续上下文 Token。
+
+演练阶段：${params.stageName}（${g.editionLabel}）
+模拟对象：${params.persona.name}（${params.persona.mbti}，常玩：${(params.persona.favoriteGames || []).slice(0, 3).join('、')}）
+
+${previousBlock}
+【新增需要压缩归档的早期对话片段】
+${chunkTranscript}
+
+提炼铁律：
+1. 只保留“如果忘了就会穿帮或重复提问”的关键信息：双方提到的具体游戏/兴趣/职业/生活细节、彼此开过的梗、已经做出的约定或邀约意向、情绪升温/降温转折、已暴露的雷区边界。
+2. 严禁流水账、严禁编造对话里没出现过的细节，所有字段务必精炼短小。`;
+
+  const lightweightParams: Omit<GenerateContentParameters, 'model'> = {
+    contents: prompt,
+    config: {
+      systemInstruction:
+        '你是高精度、极简 Token 的对话滑动窗口记忆压缩助手。请严格输出合法简体中文 JSON，精炼保留事实、情绪走势、未完话题与边界提醒。',
+      thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          summaryText: {
+            type: Type.STRING,
+            description: '2-3句极精炼的早期对话脉络总览（不超过180字）。',
+          },
+          keyFacts: {
+            type: Type.ARRAY,
+            description: '最多6条已确认的关键事实、共同兴趣细节或彼此约定（每条28字以内）。',
+            items: { type: Type.STRING },
+          },
+          emotionalArc: {
+            type: Type.STRING,
+            description: '1句概括前期关系温度、默契变化与核心转折点（不超过70字）。',
+          },
+          openThreads: {
+            type: Type.ARRAY,
+            description: '最多4条尚未展开完、后续还能顺势接回来的话题钩子或约定（每条28字以内）。',
+            items: { type: Type.STRING },
+          },
+          avoidNotes: {
+            type: Type.ARRAY,
+            description: '最多3条已出现过的踩雷点、敏感话题或对方设限提醒（若无则返回空数组）。',
+            items: { type: Type.STRING },
+          },
+        },
+        required: ['summaryText', 'keyFacts', 'emotionalArc', 'openThreads', 'avoidNotes'],
+      },
+    },
+  };
+
+  // Prefer lightweight fast model (gemini-3.1-flash-lite with MINIMAL thinking or deepseek-flash)
+  const requested = params.apiEngine || 'auto';
+  let rawText = '';
+  let usedModel = '';
+  let fallbackTriggered = false;
+
+  const tryLightweightGemini = async (): Promise<boolean> => {
+    if (!isGeminiConfigured()) return false;
+    const liteChain = [FAST_GEMINI_MODEL, FALLBACK_PUBLIC_GEMINI_MODEL];
+    for (let i = 0; i < liteChain.length; i++) {
+      try {
+        const resp = await callGeminiModelWithRetry(liteChain[i], lightweightParams, 1, 14000);
+        rawText = resp.text ?? '';
+        usedModel = liteChain[i];
+        fallbackTriggered = i > 0;
+        return true;
+      } catch (err) {
+        if (!runtimeApiConfig.enableAutoFailover || !isFailoverEligibleError(err)) {
+          throw err;
+        }
+      }
+    }
+    return false;
+  };
+
+  if (requested === 'deepseek-flash' || requested === 'deepseek-v4-pro') {
+    const res = await callDeepSeek('deepseek-flash', lightweightParams);
+    rawText = res.rawText;
+    usedModel = res.usedModel;
+    fallbackTriggered = res.fallbackTriggered;
+  } else if (requested === 'openai-compat') {
+    const res = await generateWithEngine('openai-compat', lightweightParams);
+    rawText = res.rawText;
+    usedModel = res.usedModel;
+    fallbackTriggered = res.fallbackTriggered;
+  } else {
+    const geminiOk = await tryLightweightGemini();
+    if (!geminiOk) {
+      const res = await generateWithEngine(
+        isDeepSeekConfigured() ? 'deepseek-flash' : requested,
+        lightweightParams
+      );
+      rawText = res.rawText;
+      usedModel = res.usedModel;
+      fallbackTriggered = true;
+    }
+  }
+
+  const parsed = JSON.parse(extractJsonBlock(rawText)) as Partial<ConversationRollingSummary>;
+  const cleanArr = (arr: unknown, max: number, maxLen: number): string[] =>
+    Array.isArray(arr)
+      ? arr
+          .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+          .slice(0, max)
+          .map((x) => x.trim().slice(0, maxLen))
+      : [];
+
+  const summary: ConversationRollingSummary = {
+    summaryText:
+      typeof parsed.summaryText === 'string' && parsed.summaryText.trim()
+        ? parsed.summaryText.trim().slice(0, 260)
+        : params.previousSummary?.summaryText || '双方已围绕共同爱好与日常展开多轮自然互动。',
+    keyFacts: cleanArr(parsed.keyFacts, 6, 68),
+    emotionalArc:
+      typeof parsed.emotionalArc === 'string' && parsed.emotionalArc.trim()
+        ? parsed.emotionalArc.trim().slice(0, 120)
+        : params.previousSummary?.emotionalArc || '互动节奏平稳，逐步建立熟悉感。',
+    openThreads: cleanArr(parsed.openThreads, 4, 68),
+    avoidNotes: cleanArr(parsed.avoidNotes, 3, 68),
+    summarizedMessageCount: params.summarizedMessageCount,
+    summarizedTurnCount: params.summarizedTurnCount,
+    lastSummarizedMessageId: params.lastSummarizedMessageId,
+    updatedAt: new Date().toISOString(),
+    usedModel,
+  };
+
+  return { summary, usedModel, fallbackTriggered };
+}
+
 export async function generateSessionDebrief(params: {
   userProfile: UserProfile;
   persona: Persona;
@@ -2545,11 +2946,20 @@ export async function generateSessionDebrief(params: {
   scenarioTitle?: string;
   finalAffinity: number;
   history: ChatMessage[];
+  conversationSummary?: ConversationRollingSummary | null;
+  totalTurnsCount?: number;
   notes?: { category: string; content: string; turnIndex: number }[];
   apiEngine?: ApiEngineId;
   difficultyBoost?: boolean;
 }): Promise<{ debrief: SessionDebrief; usedModel: string; fallbackTriggered: boolean }> {
-  const userTurns = params.history.filter((m) => m.role === 'user').length;
+  const windowUserTurns = params.history.filter((m) => m.role === 'user').length;
+  const userTurns =
+    typeof params.totalTurnsCount === 'number' && params.totalTurnsCount > windowUserTurns
+      ? params.totalTurnsCount
+      : Math.max(
+          windowUserTurns,
+          (params.conversationSummary?.summarizedTurnCount ?? 0) + windowUserTurns
+        );
   const transcript = params.history
     .map((m) => {
       if (m.role === 'system') {
@@ -2585,7 +2995,7 @@ export async function generateSessionDebrief(params: {
 最终好感度参考：${params.finalAffinity}/100（仅作趋势参考，请把重点放在沟通质量与关系推进分析上）
 ${notesContext}
 
-完整对话记录：
+${formatConversationSummaryBlock(params.conversationSummary)}完整/近期对话记录：
 ${transcript}`,
       config: {
         systemInstruction:
@@ -2891,10 +3301,11 @@ ${gameContext}
     const rawChunks = response?.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
     const sourceMap = new Map<string, WebIntelSource>();
     for (const chunk of rawChunks) {
-      if (chunk.web?.uri) {
-        sourceMap.set(chunk.web.uri, {
-          title: chunk.web.title || chunk.web.uri,
-          uri: chunk.web.uri,
+      const safeUri = sanitizeSafeExternalUri(chunk.web?.uri);
+      if (safeUri) {
+        sourceMap.set(safeUri, {
+          title: chunk.web?.title || safeUri,
+          uri: safeUri,
         });
       }
     }
@@ -3446,10 +3857,11 @@ async function researchSingleHobbyEntryLive(params: {
     const rawChunks = response?.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
     const sourceMap = new Map<string, WebIntelSource>();
     for (const chunk of rawChunks) {
-      if (chunk.web?.uri) {
-        sourceMap.set(chunk.web.uri, {
-          title: chunk.web.title || chunk.web.uri,
-          uri: chunk.web.uri,
+      const safeUri = sanitizeSafeExternalUri(chunk.web?.uri);
+      if (safeUri) {
+        sourceMap.set(safeUri, {
+          title: chunk.web?.title || safeUri,
+          uri: safeUri,
         });
       }
     }
@@ -4105,6 +4517,13 @@ ${encounterSeed}`;
     });
 
     const isStrangerApproach = params.stageId === 'stranger_approach';
+    const maleProfileForOpening =
+      isStrangerApproach && !g.isFemaleUser
+        ? getMaleOfflineApproachProfile(p, {
+            venueLabel: params.activeScript?.location,
+            primaryGame: p.favoriteGames?.[0],
+          })
+        : null;
     const { rawText, usedModel, fallbackTriggered } = await generateWithEngine(
       params.apiEngine || 'auto',
       {
@@ -4119,7 +4538,7 @@ ${
   isStrangerApproach
     ? g.isFemaleUser
       ? '\n【特别阶段 00 · 女生版规则】你们身处漫展、游戏展、快闪店或桌游聚会现场，完全素不相识。firstMessage 请写成括号内礼貌距离动作 + 男生自然、低压力、不油腻的一句现场搭话，供女生练习观察分寸与自然应对。\n'
-      : '\n【特别阶段 00 · 男生版强制规则】现实中线下搭讪通常由男生先迈出第一步！因此 firstMessage **严禁让女生主动向用户搭话或开口说话**！请严格只用括号描写女生当下在漫展/展台/快闪店/聚会现场的自然动作、视线、专注状态或余光微反应（如整理痛包挂件、翻场刊、让出半步位置等），把开口的主动权完全留给男生用户！\n'
+      : `\n【特别阶段 00 · 男生版强制规则（结合性格标签）】现实中线下搭讪通常由男生先迈出第一步！因此 firstMessage **严禁让女生主动向用户搭话或开口说话**！请严格只用括号描写女生当下在漫展/展台/快闪店/聚会现场的自然动作、视线、专注状态或余光微反应，并鲜明体现她的主导性格标签「${maleProfileForOpening?.primaryTraitLabel}」（初始抗拒度 ${maleProfileForOpening?.initialResistance}% · ${maleProfileForOpening?.resistanceLevelLabel}，例如社恐会略紧绷低头避开眼神、御姐会从容淡定余光审视、阳光型会兴致勃勃拍展台），把开口的主动权完全留给男生用户！\n`
     : ''
 }
 ${scriptBlock}

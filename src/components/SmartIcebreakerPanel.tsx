@@ -55,10 +55,10 @@ export function SmartIcebreakerPanel({
 
   return (
     <div
-      className={`px-3 py-2.5 md:px-4 md:py-2.5 border-t space-y-2 shrink-0 max-h-[46%] overflow-y-auto ${
+      className={`absolute inset-x-0 bottom-0 z-20 px-3.5 py-3 md:px-5 border-t shadow-[0_-12px_28px_rgba(15,23,42,0.12)] space-y-2.5 max-h-[82%] overflow-y-auto ${
         isOfflineApproach
-          ? 'bg-[#FFFBF5] border-[#F3DFC1]'
-          : 'bg-[#F8FAFF] border-[#DBEAFE]'
+          ? 'bg-white border-[#F3DFC1]'
+          : 'bg-white border-[#DBEAFE]'
       }`}
     >
       {/* Compact Single-Row Drawer Header */}

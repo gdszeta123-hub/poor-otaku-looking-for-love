@@ -91,6 +91,18 @@ function IosOfflineControlShell() {
   }, []);
 
   useEffect(() => {
+    const wipeMemoryKey = () => {
+      clearIosApiKeyFromMemory();
+    };
+    window.addEventListener('pagehide', wipeMemoryKey);
+    window.addEventListener('beforeunload', wipeMemoryKey);
+    return () => {
+      window.removeEventListener('pagehide', wipeMemoryKey);
+      window.removeEventListener('beforeunload', wipeMemoryKey);
+    };
+  }, []);
+
+  useEffect(() => {
     const loader = getOfflineLoader();
     if (!loader) return;
     loader.setProgress?.(98, '界面就绪，正在进入演练室...');
@@ -216,7 +228,7 @@ function IosOfflineControlShell() {
       {/* Compact iOS Standalone Status Strip */}
       <div
         data-ios-standalone-bar
-        className="sticky top-0 z-50 bg-[#0F172A] text-white border-b border-white/10 px-3 py-2"
+        className="sticky top-0 z-50 bg-[#0F172A] text-white border-b border-white/10 px-3 pb-2 pt-[max(0.5rem,env(safe-area-inset-top))]"
       >
         <div className="max-w-7xl mx-auto flex items-center justify-between gap-2 text-xs">
           <div className="flex items-center gap-2 min-w-0">
@@ -261,7 +273,7 @@ function IosOfflineControlShell() {
                   iOS 单文件离线版 · 连接设置
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  知识库与 30 套剧本已完整内置，配置以下任一模式即可开启实时 AI 对话演练
+                  知识库与 00–05 阶段全套情境剧本已完整内置，配置以下任一模式即可开启实时 AI 对话演练
                 </p>
               </div>
               <button
@@ -424,9 +436,9 @@ function IosOfflineControlShell() {
                 <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
                 iOS 单文件版与电脑完整版差异说明
               </div>
-              <p>· 已完整内置狗头军师文档、46 项防幻觉词库、5 阶段 30 套剧本、军师分析与复盘导出。</p>
+              <p>· 已完整内置狗头军师文档、防幻觉游戏/兴趣词库、00–05 六大阶段（含漫展/线下陌生搭讪）全套剧本、军师分析与脱敏复盘导出。</p>
               <p>· 纯单文件直连模式受浏览器 CORS 限制，无法后台抓第三方网页新闻（切 Gemini 可用 Google Search，或改连电脑局域网即享 100% 完整功能）。</p>
-              <p>· 隐私保障：本 HTML 不含任何预设密钥；输入的 API Key 仅存于本次页面内存，退出即彻底清除。</p>
+              <p>· 隐私保障：本 HTML 不含任何预设密钥；输入的 API Key 仅存于本次页面内存，退出或一键清空隐私数据时即彻底销毁。</p>
             </div>
 
             {testFeedback && (

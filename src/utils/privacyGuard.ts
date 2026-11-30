@@ -76,6 +76,38 @@ export function sanitizeTextForPrivacy(input: string): string {
 }
 
 /**
+ * Validates that a dynamic external link uses strictly http: or https: scheme,
+ * blocking javascript:, data:, vbscript:, and file: URIs from clickable anchors.
+ */
+export function sanitizeExternalHttpUrl(raw?: string | null): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 2048) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return null;
+    }
+    return parsed.href;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Detects common API key / token formats so secrets are never embedded in exports or snapshots.
+ */
+export function containsSensitiveSecretPattern(value: string): boolean {
+  if (!value || typeof value !== 'string') return false;
+  return (
+    /AIza[0-9A-Za-z_-]{30,}/.test(value) ||
+    /\bsk-ant-[A-Za-z0-9_-]{20,}\b/.test(value) ||
+    /\bsk-[A-Za-z0-9_-]{24,}\b/.test(value) ||
+    /\bghp_[A-Za-z0-9]{30,}\b/.test(value)
+  );
+}
+
+/**
  * Build an outbound / export-safe copy of UserProfile.
  * - Always strips accidental phone/email/ID/WeChat identifiers from free-text fields.
  * - When `maskIdentity` is true, also masks nickname, city, occupation, and exact age.

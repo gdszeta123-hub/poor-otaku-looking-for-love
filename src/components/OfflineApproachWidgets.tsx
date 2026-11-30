@@ -1,5 +1,7 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
+  AlertCircle,
   ArrowRight,
   CheckCircle2,
   ChevronDown,
@@ -8,22 +10,33 @@ import {
   DoorOpen,
   Eye,
   Footprints,
+  HelpCircle,
   LifeBuoy,
+  Loader2,
   MessageCircle,
   PenLine,
+  RefreshCw,
+  ScanEye,
   Send,
   ShieldAlert,
   Sparkles,
+  Store,
+  Users,
   X,
 } from 'lucide-react';
 import type {
   AwkwardRecoveryOption,
+  MaleOfflineApproachProfile,
   OfflineApproachPhaseId,
   OfflineBodyLanguageFeedback,
   OfflineDistanceSignal,
+  OfflineEnvironmentObserveResult,
+  TrainingStageId,
   UserGender,
 } from '../types/training';
+import { getPersonalityTrait } from '../data/personalityTraits';
 import { AvatarImage } from './AvatarImage';
+import { TraitVisualIcon } from './PersonalityTraitWidgets';
 
 const DISTANCE_SIGNAL_META: Record<
   OfflineDistanceSignal,
@@ -329,6 +342,11 @@ interface OfflineApproachFlowBarProps {
   disabled?: boolean;
   onFillInput: (text: string) => void;
   onSendDirect: (text: string, targetPhase?: OfflineApproachPhaseId) => void;
+  onObserveEnvironment?: () => void;
+  isObservingEnv?: boolean;
+  isEnvObserveOpen?: boolean;
+  onOpenOnboarding?: () => void;
+  collapseTrigger?: boolean;
 }
 
 export function OfflineApproachFlowBar({
@@ -343,8 +361,23 @@ export function OfflineApproachFlowBar({
   disabled,
   onFillInput,
   onSendDirect,
+  onOpenOnboarding,
+  collapseTrigger,
 }: OfflineApproachFlowBarProps) {
-  const [isExpanded, setIsExpanded] = useState(true);
+  const [isExpanded, setIsExpanded] = useState(false);
+
+  useEffect(() => {
+    if (collapseTrigger) {
+      setIsExpanded(false);
+    }
+  }, [collapseTrigger]);
+
+  useEffect(() => {
+    if (userTurnCount > 0) {
+      setIsExpanded(false);
+    }
+  }, [userTurnCount]);
+
   const pack = getOfflineSceneFlowPack({
     scriptId,
     contextText,
@@ -360,127 +393,133 @@ export function OfflineApproachFlowBar({
     (typeof latestBodyLanguage?.socialComfort === 'number' && latestBodyLanguage.socialComfort >= 62);
 
   return (
-    <div className="border-b border-[#F3DFC1] bg-[#FFFDF9] px-3 py-2 md:px-5 md:py-2.5 shrink-0">
-      {/* Compact Top Stepper Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 min-w-0">
-          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#FEF3C7] text-[#92400E] text-[11px] font-semibold whitespace-nowrap shrink-0">
-            <Compass className="w-3 h-3 shrink-0" />
-            {pack.venueBadge}
+    <div className="border-b border-[#EFE6D8] bg-[#FFFDFA] px-3 py-1.5 md:px-4 md:py-2 shrink-0">
+      {/* Slim Single-Row Stepper Bar */}
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0 overflow-x-auto no-scrollbar">
+          <span className="hidden sm:inline-flex items-center gap-1 text-[11px] font-medium text-[#78716C] whitespace-nowrap shrink-0">
+            <Compass className="w-3.5 h-3.5 text-[#B45309] shrink-0" />
+            <span>{pack.venueBadge}</span>
           </span>
-          <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
-            {PHASE_STEPS.map((step, idx) => {
+          <span aria-hidden="true" className="hidden sm:inline text-[#D6D3D1] text-xs">
+            /
+          </span>
+          <div className="flex items-center gap-1 p-0.5 bg-[#F5F0E8] rounded-lg shrink-0">
+            {PHASE_STEPS.map((step) => {
               const isActive = activePhase === step.id;
               const isDone =
                 (step.id === 'observe' && (activePhase !== 'observe' || userTurnCount > 0)) ||
                 (step.id === 'initiate' && activePhase === 'exit' && userTurnCount > 0);
               return (
-                <div key={step.id} className="flex items-center gap-1 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => {
+                <button
+                  key={step.id}
+                  type="button"
+                  onClick={() => {
+                    if (activePhase === step.id) {
+                      setIsExpanded((v) => !v);
+                    } else {
                       onSelectPhase(step.id);
                       setIsExpanded(true);
-                    }}
-                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                      isActive
-                        ? 'bg-[#B45309] text-white shadow-xs'
-                        : isDone
-                          ? 'bg-[#ECFDF5] text-[#047857] hover:bg-[#D1FAE5]'
-                          : shouldNudgeExit && step.id === 'exit'
-                            ? 'bg-[#FFFBEB] text-[#B45309] border border-[#F59E0B] hover:bg-[#FEF3C7]'
-                            : 'bg-white text-[#57534E] border border-[#E7DCCB] hover:border-[#B45309] hover:text-[#92400E]'
-                    }`}
-                  >
-                    {isDone && !isActive ? (
-                      <CheckCircle2 className="w-3 h-3 shrink-0" />
-                    ) : (
-                      <span className="font-mono-num text-[10px] opacity-85">{step.num}</span>
-                    )}
-                    <span>{step.label}</span>
-                  </button>
-                  {idx < PHASE_STEPS.length - 1 && (
-                    <ArrowRight className="w-3 h-3 text-[#CBD5E1] shrink-0 hidden sm:inline" />
+                    }
+                  }}
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                    isActive
+                      ? 'bg-white text-[#92400E] shadow-2xs'
+                      : isDone
+                        ? 'text-[#047857] hover:bg-white/60'
+                        : shouldNudgeExit && step.id === 'exit'
+                          ? 'text-[#B45309] bg-[#FEF3C7]/70 hover:bg-[#FEF3C7]'
+                          : 'text-[#57534E] hover:text-[#111827] hover:bg-white/50'
+                  }`}
+                >
+                  {isDone && !isActive ? (
+                    <CheckCircle2 className="w-3 h-3 shrink-0" />
+                  ) : (
+                    <span className="font-mono-num text-[10px] opacity-75">{step.num}</span>
                   )}
-                </div>
+                  <span>{step.label}</span>
+                </button>
               );
             })}
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setIsExpanded((v) => !v)}
-          className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-[#78716C] hover:text-[#92400E] hover:bg-[#FFF7EA] rounded-md transition-colors shrink-0 cursor-pointer"
-        >
-          <span>{isExpanded ? '收起流程提示' : '展开场景提示词'}</span>
-          {isExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-        </button>
+        <div className="flex items-center gap-1 shrink-0">
+          {onOpenOnboarding && (
+            <button
+              type="button"
+              onClick={onOpenOnboarding}
+              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-[#047857] hover:bg-[#ECFDF5] rounded-md transition-colors shrink-0 cursor-pointer whitespace-nowrap"
+              title="查看 Stage 00 环境观察破冰引导"
+            >
+              <HelpCircle className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">引导</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setIsExpanded((v) => !v)}
+            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-[#78716C] hover:text-[#92400E] hover:bg-[#F5F0E8] rounded-md transition-colors shrink-0 cursor-pointer whitespace-nowrap"
+          >
+            <span>{isExpanded ? '收起' : '步骤提示'}</span>
+            {isExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+          </button>
+        </div>
       </div>
 
-      {/* Collapsible Phase Workspace */}
+      {/* On-Demand Compact Phase Guide (Collapsed by default so chat stays spacious) */}
       {isExpanded && (
-        <div className="mt-2 pt-2 border-t border-[#F5E6D0] space-y-2">
+        <div className="mt-2 pt-2 border-t border-[#F0E6D6] space-y-2 max-h-[210px] overflow-y-auto">
           {activePhase === 'observe' && (
-            <div className="space-y-2">
-              <div className="flex flex-wrap items-start justify-between gap-2">
-                <p className="text-xs text-[#44403C] leading-relaxed flex-1 min-w-[200px]">
-                  <span className="font-semibold text-[#92400E]">现场观察：</span>
+            <div className="space-y-1.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-[#44403C] leading-snug flex-1 min-w-[200px]">
+                  <span className="font-semibold text-[#92400E]">观察要点：</span>
                   {pack.observeSummary}
                 </p>
                 <button
                   type="button"
                   onClick={() => onSelectPhase('initiate')}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-white bg-[#B45309] hover:bg-[#92400E] rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-[#92400E] bg-[#FEF3C7] hover:bg-[#FDE68A] rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <MessageCircle className="w-3 h-3" />
-                  <span>观察完成 · 进入话题启动</span>
+                  <span>看启动示范</span>
                 </button>
               </div>
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-1.5">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-x-3 gap-y-1 text-[11px] text-[#57534E]">
                 {pack.observeChecklist.map((item, idx) => (
-                  <div
-                    key={idx}
-                    className="rounded-lg bg-white border border-[#EFE2CE] px-2.5 py-1.5 text-[11px] text-[#57534E] leading-snug flex items-start gap-1.5"
-                  >
+                  <div key={idx} className="flex items-start gap-1.5 leading-snug">
                     <span className="font-mono-num font-semibold text-[#B45309] shrink-0">
-                      0{idx + 1}
+                      0{idx + 1}.
                     </span>
                     <span>{item}</span>
                   </div>
                 ))}
               </div>
-              <div className="flex items-start gap-1.5 rounded-lg bg-[#FEF7EC] border border-[#F5E1BE] px-2.5 py-1.5 text-[11px] text-[#78350F] leading-snug">
+              <p className="text-[11px] text-[#78350F] leading-snug flex items-start gap-1.5 pt-0.5">
                 <Footprints className="w-3.5 h-3.5 text-[#B45309] shrink-0 mt-0.5" />
-                <span>
-                  <strong className="font-semibold">切入站位提示：</strong>
-                  {pack.approachPositionTip}
-                </span>
-              </div>
+                <span>{pack.approachPositionTip}</span>
+              </p>
             </div>
           )}
 
           {activePhase === 'initiate' && (
-            <div className="space-y-2">
+            <div className="space-y-1.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="text-[11px] text-[#78716C]">
-                  <span className="font-semibold text-[#92400E]">场景启动提示词：</span>
+                  <span className="font-semibold text-[#92400E]">话题启动：</span>
                   {userGender === 'male'
-                    ? '由你主动借现场细节轻声开口，留足一臂安全距离与退出台阶'
-                    : '根据对方分寸感自然接话或大方抛出同好话题，观察回应诚意'}
+                    ? '借现场细节轻声开口，留足一臂安全距离与退出台阶'
+                    : '根据对方分寸感自然接话，或抛出轻同好反问'}
                 </p>
                 {shouldNudgeExit && (
                   <button
                     type="button"
                     onClick={() => onSelectPhase('exit')}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-[#92400E] bg-[#FEF3C7] hover:bg-[#FDE68A] border border-[#F59E0B]/40 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium text-[#92400E] bg-[#FEF3C7] hover:bg-[#FDE68A] rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <DoorOpen className="w-3 h-3" />
-                    <span>
-                      {latestBodyLanguage?.distanceSignal === 'retreating'
-                        ? '对方略戒备 · 切到礼貌撤离'
-                        : '聊满几轮 · 演练礼貌撤离'}
-                    </span>
+                    <span>切换礼貌撤离</span>
                   </button>
                 )}
               </div>
@@ -622,7 +661,13 @@ interface OfflineSceneObservationCardProps {
   observationText: string;
   moodLabel?: string;
   timestamp: string;
+  maleProfile?: MaleOfflineApproachProfile | null;
+  disabled?: boolean;
+  isObservingEnv?: boolean;
   onAdvanceToInitiate?: () => void;
+  onObserveEnvironment?: () => void;
+  onFillOpener?: (text: string) => void;
+  onSendOpener?: (text: string) => void;
 }
 
 export function OfflineSceneObservationCard({
@@ -631,55 +676,168 @@ export function OfflineSceneObservationCard({
   observationText,
   moodLabel,
   timestamp,
+  maleProfile,
+  disabled,
+  isObservingEnv,
   onAdvanceToInitiate,
+  onObserveEnvironment,
+  onFillOpener,
 }: OfflineSceneObservationCardProps) {
+  const [showTipDetails, setShowTipDetails] = useState(false);
+  const primaryTrait = maleProfile ? getPersonalityTrait(maleProfile.primaryTraitId) : null;
+  const resistanceValue = maleProfile?.initialResistance ?? null;
+  const resistanceColorClass =
+    resistanceValue !== null
+      ? resistanceValue >= 70
+        ? 'bg-[#DC2626]'
+        : resistanceValue >= 48
+          ? 'bg-[#D97706]'
+          : 'bg-[#059669]'
+      : 'bg-[#D97706]';
+  const resistanceTextClass =
+    resistanceValue !== null
+      ? resistanceValue >= 70
+        ? 'text-[#B91C1C]'
+        : resistanceValue >= 48
+          ? 'text-[#B45309]'
+          : 'text-[#047857]'
+      : 'text-[#92400E]';
+
   return (
     <div className="py-1 flex justify-center">
-      <div className="w-full max-w-xl rounded-xl border border-[#EFE2CE] bg-[#FFFDF9] px-3.5 py-3 text-left space-y-2">
+      <div className="w-full max-w-xl rounded-xl border border-[#EAE2D6] bg-white px-4 py-3 text-left space-y-2.5">
+        {/* Compact Header + Inline Trait & Resistance */}
         <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
+          <div className="flex items-center gap-2.5 min-w-0">
             <AvatarImage
               src={avatarUrl}
               alt={personaName}
               fallbackText={personaName}
-              className="w-7 h-7 rounded-full border border-[#E7DCCB] shrink-0"
+              className="w-8 h-8 rounded-full border border-[#E7DCCB] shrink-0"
             />
             <div className="min-w-0">
-              <div className="flex items-center gap-1.5">
-                <Eye className="w-3.5 h-3.5 text-[#B45309] shrink-0" />
-                <span className="text-xs font-semibold text-[#92400E] truncate">
-                  现场观察 · {personaName} 此刻状态
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                <span className="font-semibold text-[#111827]">{personaName}</span>
+                {maleProfile && primaryTrait && (
+                  <>
+                    <span aria-hidden="true" className="text-[#CBD5E1]">
+                      ·
+                    </span>
+                    <span className={`inline-flex items-center gap-1 font-medium ${primaryTrait.textClass}`}>
+                      <TraitVisualIcon iconKey={primaryTrait.iconKey} className="w-3 h-3 shrink-0" />
+                      <span>{maleProfile.primaryTraitLabel}</span>
+                    </span>
+                  </>
+                )}
+                <span aria-hidden="true" className="text-[#CBD5E1]">
+                  ·
+                </span>
+                <span className="text-[#64748B] truncate">
+                  {moodLabel || maleProfile?.initialMoodLabel || '尚未搭话'}
                 </span>
               </div>
+              {maleProfile && resistanceValue !== null && (
+                <div className="mt-1 flex items-center gap-2 text-[11px]">
+                  <span className="text-[#64748B] whitespace-nowrap">初始抗拒度</span>
+                  <div className="w-20 h-1 rounded-full bg-[#F1EAE0] overflow-hidden shrink-0">
+                    <div
+                      className={`h-full rounded-full transition-all duration-300 ${resistanceColorClass}`}
+                      style={{ width: `${resistanceValue}%` }}
+                    />
+                  </div>
+                  <span className={`font-mono-num font-semibold whitespace-nowrap ${resistanceTextClass}`}>
+                    {resistanceValue}% {maleProfile.resistanceLevelLabel}
+                  </span>
+                </div>
+              )}
             </div>
           </div>
-          <div className="flex items-center gap-1.5 shrink-0 text-[11px] text-[#78716C]">
-            {moodLabel && (
-              <span className="px-1.5 py-0.5 rounded bg-[#FEF7EC] border border-[#F5E1BE] text-[#92400E] font-medium">
-                {moodLabel}
+
+          <span className="text-[11px] font-mono-num text-[#94A3B8] shrink-0">{timestamp}</span>
+        </div>
+
+        {/* Observable non-verbal persona reaction */}
+        <p className="text-[13px] text-[#1F2937] leading-relaxed">{observationText}</p>
+
+        {/* Quiet 1-line Coaching Direction + On-Demand Pitfall Details */}
+        {maleProfile && (
+          <div className="space-y-1.5 pt-2 border-t border-[#F3F4F6]">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="text-[#57534E] truncate">
+                <span className="font-medium text-[#92400E]">建议方向：</span>
+                {maleProfile.openingInductionTitle}
               </span>
+              <button
+                type="button"
+                onClick={() => setShowTipDetails((v) => !v)}
+                className="inline-flex items-center gap-0.5 text-[11px] font-medium text-[#64748B] hover:text-[#111827] shrink-0 cursor-pointer whitespace-nowrap"
+              >
+                <span>{showTipDetails ? '收起避坑' : '查看避坑'}</span>
+                {showTipDetails ? (
+                  <ChevronUp className="w-3 h-3" />
+                ) : (
+                  <ChevronDown className="w-3 h-3" />
+                )}
+              </button>
+            </div>
+
+            {showTipDetails && (
+              <div className="text-[11px] text-[#57534E] space-y-1 leading-relaxed pb-1">
+                <p>{maleProfile.openingInductionPrompt}</p>
+                <p className="text-[#9A3412]">
+                  <span className="font-medium">避坑：</span>
+                  {maleProfile.avoidPitfall}
+                </p>
+              </div>
             )}
-            <span className="font-mono-num">{timestamp}</span>
+
+            {/* Focused Two-Action Bar (Clear Hierarchy, Zero Clutter) */}
+            <div className="pt-1 flex flex-wrap items-center gap-2">
+              {onObserveEnvironment && (
+                <button
+                  type="button"
+                  onClick={onObserveEnvironment}
+                  disabled={disabled || isObservingEnv}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-[#047857] hover:bg-[#065F46] rounded-lg transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
+                >
+                  {isObservingEnv ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <ScanEye className="w-3.5 h-3.5" />
+                  )}
+                  <span>观察环境找话题</span>
+                </button>
+              )}
+              {onFillOpener && (
+                <button
+                  type="button"
+                  onClick={() => onFillOpener(maleProfile.recommendedOpenerLine)}
+                  disabled={disabled}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#344054] bg-[#F8FAFC] hover:bg-[#F1F5F9] border border-[#E2E8F0] rounded-lg transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
+                >
+                  <PenLine className="w-3.5 h-3.5" />
+                  <span>填入推荐开场</span>
+                </button>
+              )}
+            </div>
           </div>
-        </div>
+        )}
 
-        <p className="text-xs md:text-[13px] text-[#292524] leading-relaxed">
-          {observationText}
-        </p>
-
-        <div className="pt-1.5 border-t border-[#F4ECE1] flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#78716C]">
-          <span>她目前并未主动向你搭话 · 请先观察细节，由你自然迈出第一步</span>
-          {onAdvanceToInitiate && (
-            <button
-              type="button"
-              onClick={onAdvanceToInitiate}
-              className="inline-flex items-center gap-1 text-[#B45309] hover:text-[#92400E] font-semibold cursor-pointer whitespace-nowrap"
-            >
-              <span>查看话题启动提示</span>
-              <ArrowRight className="w-3 h-3" />
-            </button>
-          )}
-        </div>
+        {!maleProfile && (
+          <div className="pt-2 border-t border-[#F3F4F6] flex flex-wrap items-center justify-between gap-2 text-xs text-[#64748B]">
+            <span>她目前并未主动搭话 · 先看环境细节，由你轻声迈出第一步</span>
+            {onAdvanceToInitiate && (
+              <button
+                type="button"
+                onClick={onAdvanceToInitiate}
+                className="inline-flex items-center gap-1 text-[#B45309] hover:text-[#92400E] font-medium cursor-pointer whitespace-nowrap"
+              >
+                <span>看话题启动</span>
+                <ArrowRight className="w-3 h-3" />
+              </button>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );
@@ -913,7 +1071,7 @@ export function AwkwardRescueDrawer({
   const displayOptions = activeTab === 'ai' && hasAiBranches ? aiBranches : selectedPreset.options;
 
   return (
-    <div className="px-3 py-2.5 md:px-4 md:py-2.5 bg-[#FFFBF5] border-t border-[#F3DFC1] space-y-2 shrink-0 max-h-[46%] overflow-y-auto">
+    <div className="absolute inset-x-0 bottom-0 z-20 px-3.5 py-3 md:px-5 bg-white border-t border-[#F3DFC1] shadow-[0_-12px_28px_rgba(15,23,42,0.12)] space-y-2.5 max-h-[82%] overflow-y-auto">
       <div className="flex items-center justify-between gap-2">
         <div className="min-w-0 flex-1 flex items-center gap-1.5 text-xs">
           <LifeBuoy className="w-3.5 h-3.5 text-[#B45309] shrink-0" />
@@ -1033,5 +1191,629 @@ export function AwkwardRescueDrawer({
         ))}
       </div>
     </div>
+  );
+}
+
+interface OfflineEnvironmentObserveDrawerProps {
+  result: OfflineEnvironmentObserveResult | null;
+  isLoading: boolean;
+  error: string | null;
+  disabled?: boolean;
+  onClose: () => void;
+  onRefresh: () => void;
+  onSwitchToFastEngine: () => void;
+  onFillInput: (text: string) => void;
+  onSendDirect: (text: string) => void;
+}
+
+function renderEnvElementIcon(elementType: string, idx: number) {
+  if (/人|队|众|桌/.test(elementType)) {
+    return <Users className="w-3.5 h-3.5 text-[#047857] shrink-0" />;
+  }
+  if (/cos|装|角|屏|扮/i.test(elementType)) {
+    return <Sparkles className="w-3.5 h-3.5 text-[#047857] shrink-0" />;
+  }
+  if (/摊|架|店|周|展|道具/.test(elementType)) {
+    return <Store className="w-3.5 h-3.5 text-[#047857] shrink-0" />;
+  }
+  if (idx === 0) return <Users className="w-3.5 h-3.5 text-[#047857] shrink-0" />;
+  if (idx === 1) return <Sparkles className="w-3.5 h-3.5 text-[#047857] shrink-0" />;
+  return <Store className="w-3.5 h-3.5 text-[#047857] shrink-0" />;
+}
+
+export function OfflineEnvironmentObserveDrawer({
+  result,
+  isLoading,
+  error,
+  disabled,
+  onClose,
+  onRefresh,
+  onSwitchToFastEngine,
+  onFillInput,
+  onSendDirect,
+}: OfflineEnvironmentObserveDrawerProps) {
+  const [selectedIdx, setSelectedIdx] = useState(0);
+  const hooks = result?.hooks ?? [];
+  const safeIdx = selectedIdx < hooks.length ? selectedIdx : 0;
+  const activeHook = hooks[safeIdx] ?? null;
+
+  useEffect(() => {
+    setSelectedIdx(0);
+  }, [result]);
+
+  return (
+    <div className="absolute inset-x-0 bottom-0 z-20 px-3.5 py-3 md:px-5 md:py-3.5 bg-white border-t border-[#C6ECE0] shadow-[0_-12px_30px_rgba(15,23,42,0.12)] space-y-2.5 max-h-[84%] overflow-y-auto">
+      {/* Slim Header */}
+      <div className="flex items-center justify-between gap-2">
+        <div className="min-w-0 flex items-center gap-1.5 text-xs">
+          <ScanEye className="w-4 h-4 text-[#047857] shrink-0" />
+          <span className="font-semibold text-[#065F46] whitespace-nowrap shrink-0">
+            观察环境 · 选一个切入点
+          </span>
+        </div>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={onRefresh}
+            disabled={isLoading || disabled}
+            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-[#065F46] hover:bg-[#ECFDF5] rounded-md transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3 h-3 ${isLoading ? 'animate-spin' : ''}`} />
+            <span>换一批</span>
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            className="inline-flex items-center justify-center w-7 h-7 text-[#64748B] hover:text-[#111827] hover:bg-[#F1F5F9] rounded-md transition-colors shrink-0 cursor-pointer"
+            aria-label="收起环境观察面板"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+
+      {isLoading && (
+        <div className="py-5 flex items-center justify-center gap-2 text-xs text-[#065F46]">
+          <Loader2 className="w-4 h-4 animate-spin text-[#059669]" />
+          <span>正在环顾现场环境，生成 3 个外部话题引子...</span>
+        </div>
+      )}
+
+      {!isLoading && error && (
+        <div className="rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-[#991B1B]">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{error}</span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={onRefresh}
+              className="px-2.5 py-1 text-[11px] font-medium bg-white border border-[#FCA5A5] hover:bg-[#FEE2E2] rounded-md cursor-pointer"
+            >
+              重试
+            </button>
+            <button
+              type="button"
+              onClick={onSwitchToFastEngine}
+              className="px-2.5 py-1 text-[11px] font-medium text-white bg-[#B91C1C] hover:bg-[#991B1B] rounded-md cursor-pointer"
+            >
+              换备用通道
+            </button>
+          </div>
+        </div>
+      )}
+
+      {!isLoading && !error && result && activeHook && (
+        <div className="space-y-2.5">
+          {/* 1-line Quiet Scene Context */}
+          {result.sceneSnapshot && (
+            <p className="text-[11px] text-[#64748B] leading-snug line-clamp-2">
+              {result.sceneSnapshot}
+            </p>
+          )}
+
+          {/* Clean Segmented 3-Topic Picker (Zero Card Overload) */}
+          <div className="flex items-center gap-1 p-1 bg-[#F1F5F3] rounded-lg overflow-x-auto no-scrollbar">
+            {hooks.map((hook, idx) => {
+              const isSelected = idx === safeIdx;
+              return (
+                <button
+                  key={`${hook.elementType}-${idx}`}
+                  type="button"
+                  onClick={() => setSelectedIdx(idx)}
+                  className={`flex-1 min-w-[96px] inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                    isSelected
+                      ? 'bg-white text-[#065F46] shadow-2xs'
+                      : 'text-[#526071] hover:text-[#111827]'
+                  }`}
+                >
+                  {renderEnvElementIcon(hook.elementType, idx)}
+                  <span className="truncate">
+                    0{idx + 1} {hook.elementType}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Single-Focus Active Hook Card */}
+          <div className="rounded-xl border border-[#DCEEE7] bg-[#FAFDFB] p-3 space-y-2">
+            <p className="text-xs text-[#475569] leading-snug">
+              <span className="font-medium text-[#065F46]">眼前细节：</span>
+              {activeHook.observationDetail}
+            </p>
+
+            <button
+              type="button"
+              onClick={() => onFillInput(activeHook.topicPrompt)}
+              disabled={disabled}
+              className="block w-full text-left text-[13px] md:text-sm font-medium text-[#111827] leading-relaxed hover:text-[#047857] transition-colors cursor-pointer disabled:opacity-50"
+            >
+              “{activeHook.topicPrompt}”
+            </button>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#E6F2EC]">
+              <p className="text-[11px] text-[#526071] leading-snug flex-1 min-w-[180px]">
+                <span className="font-medium text-[#047857]">动作：</span>
+                {activeHook.bodyLanguageCue}
+              </p>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => onFillInput(activeHook.topicPrompt)}
+                  disabled={disabled}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#344054] bg-white border border-[#D0D5DD] hover:border-[#059669] hover:text-[#047857] disabled:opacity-45 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <PenLine className="w-3.5 h-3.5" />
+                  <span>填入修改</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSendDirect(activeHook.topicPrompt)}
+                  disabled={disabled}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-white bg-[#047857] hover:bg-[#065F46] disabled:bg-[#94A3B8] rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>直接借此破冰</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export interface StageComposerPlaceholderParams {
+  stageId: TrainingStageId;
+  personaName: string;
+  userGender: UserGender;
+  primaryGame: string;
+  offlineApproachPhase: OfflineApproachPhaseId;
+  scriptId?: string | null;
+  contextText?: string;
+  userTurnCount: number;
+  isMobileViewport: boolean;
+  isVoiceComposerMode: boolean;
+  hasBusyPause: boolean;
+  replyTargetPreview?: string | null;
+  activeTwistTitle?: string | null;
+}
+
+export function getStageComposerPlaceholder(params: StageComposerPlaceholderParams): string {
+  const {
+    stageId,
+    personaName,
+    userGender,
+    primaryGame,
+    offlineApproachPhase,
+    scriptId,
+    contextText,
+    userTurnCount,
+    isMobileViewport,
+    isVoiceComposerMode,
+    hasBusyPause,
+    replyTargetPreview,
+    activeTwistTitle,
+  } = params;
+
+  if (replyTargetPreview) {
+    const clipped =
+      replyTargetPreview.length > 14 ? `${replyTargetPreview.slice(0, 14)}…` : replyTargetPreview;
+    return `针对「${clipped}」回复 ${personaName}...`;
+  }
+
+  if (activeTwistTitle) {
+    if (stageId === 'stranger_approach') {
+      return isMobileViewport
+        ? `应对突发「${activeTwistTitle}」，先稳住距离...`
+        : `面对突发「${activeTwistTitle}」，保持一臂安全距离自然应对...`;
+    }
+    return `面对突发「${activeTwistTitle}」，回复 ${personaName}...`;
+  }
+
+  if (stageId !== 'stranger_approach' && isVoiceComposerMode) {
+    return `输入准备发给 ${personaName} 的模拟语音...`;
+  }
+
+  if (stageId !== 'stranger_approach' && hasBusyPause) {
+    return `${personaName} 暂时在忙，可静候或轻声追问...`;
+  }
+
+  if (stageId === 'stranger_approach') {
+    const venue = detectVenueKey(scriptId, contextText);
+    if (offlineApproachPhase === 'exit') {
+      return isMobileViewport
+        ? '聊热可低压力留联，遇冷则微笑礼貌撤离...'
+        : '聊热可低压力提议互加，遇冷则微笑礼貌道别，练一次清爽收尾...';
+    }
+    if (offlineApproachPhase === 'initiate') {
+      if (userGender === 'female') {
+        return isMobileViewport
+          ? `顺着 ${personaName} 的话自然回应，或反问同好...`
+          : `根据 ${personaName} 的礼貌程度自然接话，或抛一个轻松的同好反问...`;
+      }
+      return isMobileViewport
+        ? `借刚观察到的现场细节，对 ${personaName} 轻声开口...`
+        : `结合刚观察到的现场细节，对 ${personaName} 轻声说出第一句（留足退路）...`;
+    }
+
+    if (venue === 'expo_queue') {
+      return isMobileViewport
+        ? '尝试借大屏幕画面或排队进度自然吐槽破冰...'
+        : '尝试借大屏幕演示画面或排队进度自然吐槽，先破冰不急着自我介绍...';
+    }
+    if (venue === 'hobby_popup') {
+      return isMobileViewport
+        ? '安静空间压低音量，聊聊眼前周边或画册...'
+        : '安静空间先压低音量，尝试围绕眼前货架周边或设定集封面轻声搭话...';
+    }
+    if (venue === 'party_gathering') {
+      return isMobileViewport
+        ? '试试借桌游规则卡或包上挂件轻松暖场...'
+        : '试试借手里的桌游规则卡、饮品或包上挂件，轻松暖场帮彼此降压...';
+    }
+    return isMobileViewport
+      ? '尝试观察周围的人群装扮、Cosplay 或摊位开口...'
+      : '尝试观察周围的人群装扮、Cosplay 特征或漫展摊位，找一个外部细节自然破冰...';
+  }
+
+  const game = primaryGame || '共同爱好';
+  switch (stageId) {
+    case 'icebreaker':
+      if (userTurnCount === 0) {
+        return isMobileViewport
+          ? `借《${game}》趣事切入，给 ${personaName} 轻松开场...`
+          : `借《${game}》近期趣事或共同兴趣切入，给 ${personaName} 一个轻松好接的开场...`;
+      }
+      return isMobileViewport
+        ? `顺着 ${personaName} 聊的细节延伸，不查户口...`
+        : `顺着 ${personaName} 刚聊到的具体细节自然延伸，轻松互动不查户口...`;
+    case 'shared_interest':
+      return isMobileViewport
+        ? '分享真实体验或小情绪，把话题延展到日常...'
+        : '分享一点真实体验或情绪共鸣，顺势把话题从游戏同好延展到生活日常...';
+    case 'playful_spark':
+      return isMobileViewport
+        ? `用轻松调侃或真诚欣赏回应 ${personaName}...`
+        : `试着用轻松调侃或带点欣赏的口吻回应 ${personaName}，保持松弛推拉感...`;
+    case 'offline_date':
+      return isMobileViewport
+        ? '给出具体低压力邀约（如时间/地点二选一）...'
+        : '结合彼此都喜欢的主题给出具体低压力邀约（时间/地点二选一更好答应）...';
+    case 'long_term_commitment':
+      return isMobileViewport
+        ? '坦诚聊聊相处节奏、生活习惯或未来想法...'
+        : '坦诚聊聊彼此的相处节奏、生活习惯或未来规划，兼顾真诚与倾听...';
+    default:
+      return `回复 ${personaName}...`;
+  }
+}
+
+interface Stage0EnvOnboardingOverlayProps {
+  isOpen: boolean;
+  venueLabel?: string;
+  personaName: string;
+  userGender: UserGender;
+  onTryNow: () => void;
+  onDismiss: () => void;
+}
+
+interface SpotlightRect {
+  top: number;
+  left: number;
+  width: number;
+  height: number;
+}
+
+function findVisibleEnvObserveButton(): HTMLElement | null {
+  if (typeof document === 'undefined') return null;
+  const preferredSelectors = [
+    '[data-stage0-env-btn="mobile"]',
+    '[data-stage0-env-btn="desktop"]',
+    '[data-stage0-env-btn="flowbar"]',
+  ];
+  for (const selector of preferredSelectors) {
+    const el = document.querySelector<HTMLElement>(selector);
+    if (!el) continue;
+    const rect = el.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      return el;
+    }
+  }
+  return null;
+}
+
+export function Stage0EnvOnboardingOverlay({
+  isOpen,
+  venueLabel,
+  personaName,
+  userGender,
+  onTryNow,
+  onDismiss,
+}: Stage0EnvOnboardingOverlayProps) {
+  const [targetRect, setTargetRect] = useState<SpotlightRect | null>(null);
+  const [viewport, setViewport] = useState<{ w: number; h: number }>({
+    w: typeof window !== 'undefined' ? window.innerWidth : 1280,
+    h: typeof window !== 'undefined' ? window.innerHeight : 800,
+  });
+  const bubbleRef = useRef<HTMLDivElement | null>(null);
+  const [bubbleHeight, setBubbleHeight] = useState<number>(280);
+
+  const measureTarget = useCallback(() => {
+    if (typeof window === 'undefined') return;
+    setViewport({
+      w: window.visualViewport?.width ?? window.innerWidth,
+      h: window.visualViewport?.height ?? window.innerHeight,
+    });
+    const el = findVisibleEnvObserveButton();
+    if (!el) {
+      setTargetRect(null);
+      return;
+    }
+    const rect = el.getBoundingClientRect();
+    setTargetRect({
+      top: rect.top,
+      left: rect.left,
+      width: rect.width,
+      height: rect.height,
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const el = findVisibleEnvObserveButton();
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+    }
+    const raf1 = window.requestAnimationFrame(measureTarget);
+    const timer = window.setTimeout(measureTarget, 220);
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onDismiss();
+      }
+    };
+
+    window.addEventListener('resize', measureTarget);
+    window.addEventListener('scroll', measureTarget, true);
+    window.visualViewport?.addEventListener('resize', measureTarget);
+    window.addEventListener('keydown', handleKeyDown);
+
+    return () => {
+      window.cancelAnimationFrame(raf1);
+      window.clearTimeout(timer);
+      window.removeEventListener('resize', measureTarget);
+      window.removeEventListener('scroll', measureTarget, true);
+      window.visualViewport?.removeEventListener('resize', measureTarget);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isOpen, measureTarget, onDismiss]);
+
+  useLayoutEffect(() => {
+    if (!isOpen || !bubbleRef.current) return;
+    const nextHeight = bubbleRef.current.getBoundingClientRect().height;
+    if (nextHeight > 0) {
+      setBubbleHeight(nextHeight);
+    }
+  }, [isOpen, targetRect, viewport.w]);
+
+  if (!isOpen || typeof document === 'undefined') return null;
+
+  const pad = 5;
+  const hole = targetRect
+    ? {
+        top: Math.max(4, targetRect.top - pad),
+        left: Math.max(4, targetRect.left - pad),
+        width: targetRect.width + pad * 2,
+        height: targetRect.height + pad * 2,
+      }
+    : null;
+  const holeRight = hole ? hole.left + hole.width : 0;
+  const holeBottom = hole ? hole.top + hole.height : 0;
+
+  const bubbleWidth = Math.min(360, Math.max(280, viewport.w - 24));
+  const targetCenterX = hole ? hole.left + hole.width / 2 : viewport.w / 2;
+  const bubbleLeft = Math.min(
+    Math.max(12, targetCenterX - bubbleWidth / 2),
+    Math.max(12, viewport.w - bubbleWidth - 12)
+  );
+
+  const spaceAbove = hole ? hole.top - 16 : 0;
+  const placeAbove = hole ? spaceAbove >= bubbleHeight + 12 || hole.top > viewport.h * 0.48 : false;
+  const bubbleTop = hole
+    ? placeAbove
+      ? Math.max(12, hole.top - bubbleHeight - 14)
+      : Math.min(viewport.h - bubbleHeight - 12, holeBottom + 14)
+    : Math.max(24, (viewport.h - bubbleHeight) / 2);
+
+  const arrowLeft = hole
+    ? Math.min(Math.max(20, targetCenterX - bubbleLeft - 7), bubbleWidth - 34)
+    : bubbleWidth / 2 - 7;
+
+  return createPortal(
+    <div
+      role="dialog"
+      aria-modal="false"
+      aria-label="Stage 00 环境观察新手引导"
+      className="fixed inset-0 z-50 pointer-events-none"
+    >
+      {/* 4-strip scrim keeps the spotlighted 「观察环境」 button unobstructed and directly clickable */}
+      {hole ? (
+        <>
+          <div
+            onClick={onDismiss}
+            className="fixed left-0 right-0 top-0 bg-[#0F172A]/48 backdrop-blur-[1px] pointer-events-auto cursor-pointer"
+            style={{ height: `${hole.top}px` }}
+          />
+          <div
+            onClick={onDismiss}
+            className="fixed left-0 bg-[#0F172A]/48 backdrop-blur-[1px] pointer-events-auto cursor-pointer"
+            style={{
+              top: `${hole.top}px`,
+              width: `${hole.left}px`,
+              height: `${hole.height}px`,
+            }}
+          />
+          <div
+            onClick={onDismiss}
+            className="fixed right-0 bg-[#0F172A]/48 backdrop-blur-[1px] pointer-events-auto cursor-pointer"
+            style={{
+              top: `${hole.top}px`,
+              left: `${holeRight}px`,
+              height: `${hole.height}px`,
+            }}
+          />
+          <div
+            onClick={onDismiss}
+            className="fixed left-0 right-0 bottom-0 bg-[#0F172A]/48 backdrop-blur-[1px] pointer-events-auto cursor-pointer"
+            style={{ top: `${holeBottom}px` }}
+          />
+
+          {/* Highlighted aperture frame around the 「观察环境」 button */}
+          <div
+            aria-hidden="true"
+            className="fixed rounded-xl border-2 border-[#10B981] shadow-[0_0_0_4px_rgba(16,185,129,0.28)] pointer-events-none transition-all duration-200"
+            style={{
+              top: `${hole.top}px`,
+              left: `${hole.left}px`,
+              width: `${hole.width}px`,
+              height: `${hole.height}px`,
+            }}
+          />
+        </>
+      ) : (
+        <div
+          onClick={onDismiss}
+          className="fixed inset-0 bg-[#0F172A]/48 backdrop-blur-[1px] pointer-events-auto cursor-pointer"
+        />
+      )}
+
+      {/* Highlighted Coachmark UI Bubble */}
+      <div
+        ref={bubbleRef}
+        className="stage0-coachmark-pop fixed pointer-events-auto rounded-2xl bg-white border border-[#A7F3D0] shadow-[0_18px_40px_rgba(15,23,42,0.22)] p-4 text-left space-y-3"
+        style={{
+          top: `${bubbleTop}px`,
+          left: `${bubbleLeft}px`,
+          width: `${bubbleWidth}px`,
+        }}
+      >
+        {hole && (
+          <div
+            aria-hidden="true"
+            className={`absolute w-3.5 h-3.5 bg-white border-[#A7F3D0] rotate-45 ${
+              placeAbove ? '-bottom-[8px] border-r border-b' : '-top-[8px] border-l border-t'
+            }`}
+            style={{ left: `${arrowLeft}px` }}
+          />
+        )}
+
+        <div className="flex items-start justify-between gap-2">
+          <div className="space-y-0.5 min-w-0">
+            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#047857]">
+              <ScanEye className="w-3.5 h-3.5 shrink-0" />
+              <span>Stage 00 · 破冰认知引导</span>
+              {venueLabel && (
+                <>
+                  <span aria-hidden="true" className="text-[#94A3B8]">
+                    ·
+                  </span>
+                  <span className="text-[#475569] font-medium truncate">{venueLabel}</span>
+                </>
+              )}
+            </div>
+            <h3 className="text-[15px] font-semibold text-[#111827] leading-snug">
+              先从客观环境取材，再自然开口
+            </h3>
+          </div>
+          <button
+            type="button"
+            onClick={onDismiss}
+            className="inline-flex items-center justify-center w-7 h-7 rounded-lg text-[#64748B] hover:text-[#111827] hover:bg-[#F1F5F9] transition-colors shrink-0 cursor-pointer"
+            aria-label="关闭新手引导"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <p className="text-xs text-[#475569] leading-relaxed">
+          {userGender === 'male'
+            ? `面对素不相识的 ${personaName}，直接查户口或生硬搭讪容易触发高戒备。先点高亮的「观察环境」，让眼前共享细节帮你零压力破冰：`
+            : `在漫展或线下陌生场域里，先点击高亮的「观察环境」，从共享细节中挑一个轻松切入点，能迅速建立舒适节奏：`}
+        </p>
+
+        <div className="space-y-2 border-t border-[#E6F4EE] pt-2.5 text-xs">
+          <div className="flex items-start gap-2">
+            <span className="font-mono-num text-[11px] font-semibold text-[#059669] mt-0.5 shrink-0">
+              01
+            </span>
+            <p className="text-[#334155] leading-snug">
+              <strong className="font-semibold text-[#111827]">现场人群：</strong>
+              借排队时长、逛展节奏或现场趣事轻声吐槽，零审视压力。
+            </p>
+          </div>
+          <div className="flex items-start gap-2">
+            <span className="font-mono-num text-[11px] font-semibold text-[#059669] mt-0.5 shrink-0">
+              02
+            </span>
+            <p className="text-[#334155] leading-snug">
+              <strong className="font-semibold text-[#111827]">Cosplay 特征：</strong>
+              聚焦角色还原度、道具与痛包细节打开同好话题，不盯人脸评价外貌。
+            </p>
+          </div>
+          <div className="flex items-start gap-2">
+            <span className="font-mono-num text-[11px] font-semibold text-[#059669] mt-0.5 shrink-0">
+              03
+            </span>
+            <p className="text-[#334155] leading-snug">
+              <strong className="font-semibold text-[#111827]">漫展摊位：</strong>
+              把注意力放在眼前的谷子陈列或场刊上，随时给对方留足安全退路。
+            </p>
+          </div>
+        </div>
+
+        <div className="pt-1 flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={onDismiss}
+            className="px-2.5 py-2 text-xs font-medium text-[#64748B] hover:text-[#111827] transition-colors cursor-pointer whitespace-nowrap"
+          >
+            稍后自己试
+          </button>
+          <button
+            type="button"
+            onClick={onTryNow}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#047857] hover:bg-[#065F46] active:bg-[#064E3B] rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <ScanEye className="w-3.5 h-3.5 shrink-0" />
+            <span>立即体验「观察环境」</span>
+          </button>
+        </div>
+      </div>
+    </div>,
+    document.body
   );
 }

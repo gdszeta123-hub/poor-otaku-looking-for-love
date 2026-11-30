@@ -9,7 +9,13 @@ import {
 } from '../../server/hobbyFactBase';
 import { getToneStyleOption } from '../data/presets';
 import {
+  formatConversationSummaryBlock,
+  sanitizeConversationSummary,
+} from '../utils/conversationWindow';
+import { sanitizeExternalHttpUrl } from '../utils/privacyGuard';
+import {
   formatPersonaTraitsForPrompt,
+  getMaleOfflineApproachProfile,
   getPersonalityTrait,
   inferTraitsFromPersona,
   resolvePersonaTraits,
@@ -21,6 +27,7 @@ import type {
   ChatMessage,
   CoachAnalysis,
   CompatProviderPreset,
+  ConversationRollingSummary,
   EngineOptionInfo,
   EngineTestResult,
   HobbyKnowledgeEntry,
@@ -29,6 +36,7 @@ import type {
   ModelCatalogTarget,
   OfflineBodyLanguageFeedback,
   OfflineDistanceSignal,
+  OfflineEnvironmentHook,
   Persona,
   ProfileDiagnosis,
   RandomEventTwist,
@@ -471,12 +479,34 @@ async function callDirectLlmJson(
     throw new Error('请在顶部「连接设置」中补全接口地址（Base URL）和模型名称。');
   }
 
+  const parsedBase = (() => {
+    try {
+      return new URL(baseUrl);
+    } catch {
+      return null;
+    }
+  })();
+  if (!parsedBase || (parsedBase.protocol !== 'https:' && parsedBase.protocol !== 'http:')) {
+    throw new Error('接口地址（Base URL）格式无效，仅支持 https://（或本机局域网 http://）。');
+  }
+  const hostLower = parsedBase.hostname.toLowerCase();
+  const isLocalHost =
+    hostLower === 'localhost' ||
+    hostLower === '127.0.0.1' ||
+    hostLower.startsWith('192.168.') ||
+    hostLower.startsWith('10.') ||
+    /^172\.(1[6-9]|2\d|3[0-1])\./.test(hostLower) ||
+    /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(hostLower);
+  if (parsedBase.protocol === 'http:' && !isLocalHost) {
+    throw new Error('为保护你的 API Key 传输安全，公网直连接口必须使用 https:// 加密地址。');
+  }
+
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), runtimeApiConfig.requestTimeoutMs || 45000);
 
   try {
     if (protocol === 'gemini') {
-      const endpoint = `${baseUrl}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const endpoint = `${baseUrl}/models/${encodeURIComponent(model)}:generateContent`;
       const body: Record<string, unknown> = {
         systemInstruction: { parts: [{ text: params.systemInstruction }] },
         contents: [{ role: 'user', parts: [{ text: params.userPrompt }] }],
@@ -491,7 +521,10 @@ async function callDirectLlmJson(
 
       const res = await rawFetch(endpoint, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey,
+        },
         body: JSON.stringify(body),
         signal: controller.signal,
       });
@@ -507,8 +540,9 @@ async function callDirectLlmJson(
       const rawChunks = data?.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
       const sources: { title: string; uri: string }[] = [];
       for (const chunk of rawChunks) {
-        if (chunk?.web?.uri) {
-          sources.push({ title: chunk.web.title || chunk.web.uri, uri: chunk.web.uri });
+        const safeUri = sanitizeExternalHttpUrl(chunk?.web?.uri);
+        if (safeUri) {
+          sources.push({ title: chunk.web.title || safeUri, uri: safeUri });
         }
       }
       if (!text) throw new Error('模型返回为空，请点击重试。');
@@ -531,17 +565,22 @@ async function callDirectLlmJson(
       headers['X-Title'] = 'Tongpin iOS Offline';
     }
 
+    const isReasoningModel = /(?:reasoner|\bo1\b|\bo3\b|\bo4\b|deepseek-r1)/i.test(model);
+    const requestPayload: Record<string, unknown> = {
+      model,
+      messages: [
+        { role: 'system', content: params.systemInstruction },
+        { role: 'user', content: params.userPrompt },
+      ],
+    };
+    if (!isReasoningModel) {
+      requestPayload.temperature = 0.75;
+    }
+
     const res = await rawFetch(chatUrl, {
       method: 'POST',
       headers,
-      body: JSON.stringify({
-        model,
-        temperature: 0.75,
-        messages: [
-          { role: 'system', content: params.systemInstruction },
-          { role: 'user', content: params.userPrompt },
-        ],
-      }),
+      body: JSON.stringify(requestPayload),
       signal: controller.signal,
     });
 
@@ -633,10 +672,19 @@ export async function handleStandaloneApiRequest(
 ): Promise<Response> {
   // Mode 2: Forward directly to user's own PC LAN / Tailscale backend if enabled
   if (standaloneConfig.mode === 'lan_proxy' && standaloneConfig.lanServerUrl.trim()) {
-    const base = standaloneConfig.lanServerUrl.trim().replace(/\/+$/, '');
+    const safeLanBase = sanitizeExternalHttpUrl(standaloneConfig.lanServerUrl.trim());
+    if (!safeLanBase) {
+      return jsonResponse(
+        { error: '电脑后端地址格式无效，请输入 http:// 或 https:// 开头的局域网/Tailscale 地址。' },
+        400
+      );
+    }
+    const base = safeLanBase.replace(/\/+$/, '');
     const targetUrl = `${base}${urlStr.startsWith('/') ? urlStr : `/${urlStr}`}`;
+    const mergedHeaders = new Headers(init?.headers);
+    mergedHeaders.set('X-Tongpin-Client', 'ios-offline');
     try {
-      return await rawFetch(targetUrl, init);
+      return await rawFetch(targetUrl, { ...init, headers: mergedHeaders });
     } catch {
       return jsonResponse(
         {
@@ -660,6 +708,19 @@ export async function handleStandaloneApiRequest(
   }
 
   try {
+    // 0. Local health check parity
+    if (pathname === '/api/health' && method === 'GET') {
+      const hasKey = Boolean(standaloneConfig.apiKey.trim());
+      return jsonResponse({
+        ok: true,
+        service: 'tongpin-ios-standalone',
+        availableEnginesCount: hasKey ? 1 : 0,
+        skillPackInstalled: EMBEDDED_SKILL_DOCS.length > 0,
+        skillDocsCount: EMBEDDED_SKILL_DOCS.length,
+        timestamp: new Date().toISOString(),
+      });
+    }
+
     // 1. Engine Status & Config
     if (pathname === '/api/engine/status' && method === 'GET') {
       return jsonResponse(buildEngineStatusPayload());
@@ -757,7 +818,17 @@ export async function handleStandaloneApiRequest(
     }
     if (pathname === '/api/privacy/wipe-cache' && method === 'POST') {
       clearLiveFactCache();
-      return jsonResponse({ ok: true, cleared: ['hobbyFactCache'], timestamp: new Date().toISOString() });
+      standaloneConfig = {
+        ...standaloneConfig,
+        apiKey: '',
+        lanServerUrl: '',
+      };
+      notifyConfigChanged();
+      return jsonResponse({
+        ok: true,
+        cleared: ['hobbyFactCache', 'iosMemoryApiKey', 'iosLanServerUrl'],
+        timestamp: new Date().toISOString(),
+      });
     }
 
     // 4. Hobby KB Sync (LLM-grounded in iOS standalone mode due to browser CORS)
@@ -876,7 +947,7 @@ ${hobbyCtx}
       const toneStyle = getToneStyleOption((body.toneStyle as ToneStyleId) || 'default');
       const difficultyBoost = Boolean(body.difficultyBoost);
       const activeTwist = body.activeTwist as RandomEventTwist | null;
-      const activeScript = body.activeScript as { title?: string; summary?: string } | null;
+      const activeScript = body.activeScript as { title?: string; location?: string; summary?: string } | null;
       const replyTo = body.replyTo as { senderName?: string; textPreview?: string } | null;
       const userMessageType =
         body.userMessageType === 'sticker' || body.userMessageType === 'voice'
@@ -909,6 +980,14 @@ ${hobbyCtx}
         body.offlineApproachPhase === 'exit'
           ? body.offlineApproachPhase
           : undefined;
+      const maleOfflineProfile =
+        isStrangerApproach && !g.isFemaleUser
+          ? getMaleOfflineApproachProfile(persona, {
+              difficultyBoost,
+              venueLabel: activeScript?.location,
+              primaryGame: persona.favoriteGames?.[0],
+            })
+          : null;
       const { rawText, usedModel } = await callDirectLlmJson(rawFetch, {
         systemInstruction: isStrangerApproach
           ? `你同时承担两个角色：1) 身处漫展/游戏展/聚会等线下活动现场、与用户完全素不相识的${g.targetRole}模拟对象「${persona.name}」，严格体现其性格标签（${activeTraits.map((t) => t.label).join('、')}），用真实面对面口语和简短括号动作自然回应（绝不写成微信打字或发表情包）；2) 温和务实的「狗头军师」恋爱沟通教练，重点评估线下搭讪分寸感、三阶段流程（环境观察/话题启动/礼貌撤离）与自然过渡加微信时机，给出五维评分与3条改写示范。严格只输出合法 JSON 对象。`
@@ -925,7 +1004,7 @@ ${
       }）】你们此刻素不相识、正面对面身处漫展/线下活动现场，尚未加微信。${
         g.isFemaleUser
           ? '女生版：男方保持礼貌边界与自然回应。'
-          : '男生版：男生主动搭讪，女生保持正常陌生人防线，感受真诚松弛与舒适距离后再逐步放松。'
+          : `男生版：由女生当下状态作为起点，主导性格「${maleOfflineProfile?.primaryTraitLabel}」初始抗拒度 ${maleOfflineProfile?.initialResistance}%（${maleOfflineProfile?.resistanceLevelLabel}），适配破冰：${maleOfflineProfile?.openingInductionTitle}，雷区：${maleOfflineProfile?.avoidPitfall}。`
       }`
     : ''
 }
@@ -946,7 +1025,7 @@ ${hobbyCtx}
 【狗头军师方法论参考】
 ${skill.contextText}
 
-【历史对话】
+${formatConversationSummaryBlock(sanitizeConversationSummary(body.conversationSummary))}【历史对话】
 ${historyText}
 【用户本轮最新消息】
 ${replyTo?.textPreview ? `[引用回复了「${replyTo.senderName || ''}」的消息：「${replyTo.textPreview}」]\n` : ''}${userMessageType === 'sticker' ? '[表情包] ' : userMessageType === 'voice' ? '[语音消息] ' : ''}${userProfile.nickname}：${userMessage}${wasDoubleTextDuringBusy ? '\n（提示：对方刚才处于已读但忙碌状态，用户又追发了这条消息）' : ''}
@@ -1246,6 +1325,76 @@ ${replyTo?.textPreview ? `[引用回复了「${replyTo.senderName || ''}」的�
       });
     }
 
+    // 6b. Sliding-Window Lightweight Conversation Summarization
+    if (pathname === '/api/chat/summarize' && method === 'POST') {
+      const userProfile = body.userProfile as UserProfile;
+      const persona = body.persona as Persona;
+      const stageName = (body.stageName as string) || '模拟对话演练';
+      const prevSummary = sanitizeConversationSummary(body.previousSummary);
+      const messagesToSummarize = Array.isArray(body.messagesToSummarize)
+        ? (body.messagesToSummarize as ChatMessage[]).slice(0, 40)
+        : [];
+      if (!userProfile || !persona || messagesToSummarize.length === 0) {
+        return jsonResponse({ error: '缺少需要压缩摘要的对话片段。' }, 400);
+      }
+      const chunkText = messagesToSummarize
+        .map((m) =>
+          m.role === 'system'
+            ? `[场景] ${m.text.slice(0, 140)}`
+            : `${m.role === 'user' ? userProfile.nickname || '学员' : persona.name}：${m.text.slice(0, 220)}`
+        )
+        .join('\n');
+      const prevBlock = prevSummary
+        ? `既有早期摘要：${prevSummary.summaryText}\n关键事实：${prevSummary.keyFacts.join('；')}\n情绪走势：${prevSummary.emotionalArc}\n未完话题：${prevSummary.openThreads.join('；')}\n雷区：${prevSummary.avoidNotes.join('；')}\n`
+        : '';
+
+      const { rawText, usedModel } = await callDirectLlmJson(rawFetch, {
+        systemInstruction:
+          '你是极简高效的对话滑动窗口记忆压缩助手。将早期对话浓缩为结构化关键信息摘要，保持长对话一致性并节省 Token。严格只输出合法 JSON。',
+        userPrompt: `阶段：${stageName}｜对象：${persona.name}（${persona.mbti}）
+${prevBlock}新增早期对话：
+${chunkText}
+严格返回 JSON：
+{"summaryText":"2-3句脉络总览（不超过180字）","keyFacts":["已确认事实/约定1","事实2"],"emotionalArc":"1句前期情绪与关系走势","openThreads":["未完可续话题1"],"avoidNotes":["已暴露边界提醒"]}`,
+      });
+      const parsed = JSON.parse(extractJsonBlock(rawText)) as Partial<ConversationRollingSummary>;
+      const cleanList = (arr: unknown, max: number) =>
+        Array.isArray(arr)
+          ? arr
+              .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+              .slice(0, max)
+              .map((x) => x.trim().slice(0, 68))
+          : [];
+      const summary: ConversationRollingSummary = {
+        summaryText:
+          typeof parsed.summaryText === 'string' && parsed.summaryText.trim()
+            ? parsed.summaryText.trim().slice(0, 260)
+            : prevSummary?.summaryText || '双方已围绕共同爱好与日常展开多轮自然互动。',
+        keyFacts: cleanList(parsed.keyFacts, 6),
+        emotionalArc:
+          typeof parsed.emotionalArc === 'string' && parsed.emotionalArc.trim()
+            ? parsed.emotionalArc.trim().slice(0, 120)
+            : prevSummary?.emotionalArc || '互动节奏平稳，逐步建立熟悉感。',
+        openThreads: cleanList(parsed.openThreads, 4),
+        avoidNotes: cleanList(parsed.avoidNotes, 3),
+        summarizedMessageCount:
+          typeof body.summarizedMessageCount === 'number'
+            ? body.summarizedMessageCount
+            : messagesToSummarize.length,
+        summarizedTurnCount:
+          typeof body.summarizedTurnCount === 'number'
+            ? body.summarizedTurnCount
+            : messagesToSummarize.filter((m) => m.role === 'user').length,
+        lastSummarizedMessageId:
+          typeof body.lastSummarizedMessageId === 'string'
+            ? body.lastSummarizedMessageId
+            : messagesToSummarize[messagesToSummarize.length - 1]?.id || '',
+        updatedAt: new Date().toISOString(),
+        usedModel,
+      };
+      return jsonResponse({ summary, usedModel, fallbackTriggered: false });
+    }
+
     // 7. Reply Assist
     if (pathname === '/api/chat/assist' && method === 'POST') {
       const userProfile = body.userProfile as UserProfile;
@@ -1262,10 +1411,13 @@ ${replyTo?.textPreview ? `[引用回复了「${replyTo.senderName || ''}」的�
         customKnowledgeEntries: body.customHobbyKnowledge as HobbyKnowledgeEntry[] | undefined,
       });
       const historyText = history.slice(-10).map((m) => `${m.role === 'user' ? userProfile.nickname : persona.name}：${m.text}`).join('\n');
+      const assistSummaryBlock = formatConversationSummaryBlock(
+        sanitizeConversationSummary(body.conversationSummary)
+      );
 
       const { rawText, usedModel } = await callDirectLlmJson(rawFetch, {
         systemInstruction: '你是狗头军师实时话术编排助手。生成3条短小自然、微信口语风格、不油腻的备选回复（稳健、会撩、推进）。严格只输出合法 JSON。',
-        userPrompt: `阶段：${stageName}\n对象：${persona.name}（${persona.personalitySummary}）\n${hobbyCtx}\n对话记录：\n${historyText}\n${draftHint ? `用户草稿思路：${draftHint}\n` : ''}
+        userPrompt: `阶段：${stageName}\n对象：${persona.name}（${persona.personalitySummary}）\n${hobbyCtx}\n${assistSummaryBlock}对话记录：\n${historyText}\n${draftHint ? `用户草稿思路：${draftHint}\n` : ''}
 返回 JSON：
 {"primaryStrategy":"本轮主策略与一句原因","options":[{"style":"稳健","text":"...","whyItWorks":"...","riskAndBranch":"..."},{"style":"会撩","text":"...","whyItWorks":"...","riskAndBranch":"..."},{"style":"推进","text":"...","whyItWorks":"...","riskAndBranch":"..."}]}`,
       });
@@ -1325,6 +1477,51 @@ ${replyTo?.textPreview ? `[引用回复了「${replyTo.senderName || ''}」的�
         suggestions: cleanedSuggestions,
         matchedGames,
         usedIntelTopics: intel.titles,
+        usedModel,
+        fallbackTriggered: false,
+      });
+    }
+
+    // 8b. Stage 00 Dynamic Offline Environment Observation (3 external hooks)
+    if (pathname === '/api/chat/observe-environment' && method === 'POST') {
+      const userProfile = body.userProfile as UserProfile;
+      const persona = body.persona as Persona;
+      const openingContext = typeof body.openingContext === 'string' ? body.openingContext : '';
+      const activeScript = (body.activeScript as { title?: string; location?: string; atmosphere?: string } | null) || null;
+      const activeTraits = resolvePersonaTraits(persona);
+      const prevHooks = Array.isArray(body.previousHooks)
+        ? (body.previousHooks as unknown[]).filter((s): s is string => typeof s === 'string').slice(0, 6)
+        : [];
+      const envSummaryBlock = formatConversationSummaryBlock(
+        sanitizeConversationSummary(body.conversationSummary)
+      );
+      const { rawText, usedModel } = await callDirectLlmJson(rawFetch, {
+        systemInstruction:
+          '你是线下社交环境观察教练。根据漫展、游戏展、快闪店或聚会场景，动态生成3个外部环境话题引子（如现场人群、Cosplay 特征、漫展摊位），引导用户通过外部细节零压迫破冰。严格只输出合法 JSON。',
+        userPrompt: `场景：${activeScript?.title || '漫展/线下活动'}（${activeScript?.location || '展区现场'}，${openingContext}）
+对象：${persona.name}（性格标签：${activeTraits.map((t) => t.label).join('、')}，喜欢：${(persona.favoriteGames || []).join('、')}）
+${envSummaryBlock}${prevHooks.length > 0 ? `避免重复旧话题：\n${prevHooks.join('\n')}` : ''}
+返回 JSON：
+{"sceneSnapshot":"1句现场氛围总览","hooks":[{"elementType":"现场人群","observationDetail":"具体观察到的环境细节","topicPrompt":"借此自然说出的外部话题破冰话术","bodyLanguageCue":"视线与站位提示","whyItWorks":"简短原理"},{"elementType":"Cosplay 特征","observationDetail":"...","topicPrompt":"...","bodyLanguageCue":"...","whyItWorks":"..."},{"elementType":"漫展摊位","observationDetail":"...","topicPrompt":"...","bodyLanguageCue":"...","whyItWorks":"..."}]}`,
+      });
+      const parsed = JSON.parse(extractJsonBlock(rawText)) as {
+        sceneSnapshot?: string;
+        hooks?: OfflineEnvironmentHook[];
+      };
+      const defaultLabels = ['现场人群', 'Cosplay 特征', '漫展摊位'];
+      const cleanedHooks = (Array.isArray(parsed.hooks) ? parsed.hooks : [])
+        .filter((h) => h && typeof h.topicPrompt === 'string' && h.topicPrompt.trim())
+        .slice(0, 3)
+        .map((h, idx) => ({
+          elementType: h.elementType?.trim() || defaultLabels[idx] || '环境细节',
+          observationDetail: h.observationDetail?.trim() || '现场周围有值得聊的同好细节。',
+          topicPrompt: h.topicPrompt.trim(),
+          bodyLanguageCue: h.bodyLanguageCue?.trim() || '视线先看向环境细节再侧头自然微笑开口。',
+          whyItWorks: h.whyItWorks?.trim() || '借共享外部话题开场，零审视感更好接话。',
+        }));
+      return jsonResponse({
+        sceneSnapshot: parsed.sceneSnapshot?.trim() || '现场氛围正热闹，可借周边环境细节低压力破冰。',
+        hooks: cleanedHooks,
         usedModel,
         fallbackTriggered: false,
       });
@@ -1486,12 +1683,17 @@ ${replyTo?.textPreview ? `[引用回复了「${replyTo.senderName || ''}」的�
       const scenarioTitle = typeof body.scenarioTitle === 'string' ? body.scenarioTitle : undefined;
       const finalAffinity = typeof body.finalAffinity === 'number' ? body.finalAffinity : 50;
       const history = Array.isArray(body.history) ? (body.history as ChatMessage[]) : [];
-      const userTurns = history.filter((m) => m.role === 'user').length;
+      const debriefSummary = sanitizeConversationSummary(body.conversationSummary);
+      const windowTurns = history.filter((m) => m.role === 'user').length;
+      const userTurns =
+        typeof body.totalTurnsCount === 'number' && body.totalTurnsCount > windowTurns
+          ? Math.round(body.totalTurnsCount)
+          : Math.max(windowTurns, (debriefSummary?.summarizedTurnCount ?? 0) + windowTurns);
       const historyText = history.slice(-24).map((m) => `${m.role === 'user' ? userProfile.nickname : persona.name}：${m.text}`).join('\n');
 
       const { rawText, usedModel } = await callDirectLlmJson(rawFetch, {
         systemInstruction: '你是深度沟通复盘教练，基于完整对话给出客观温暖的复盘总结、亮点原话、卡点改写与实操建议。严格只输出合法 JSON。',
-        userPrompt: `对象：${persona.name}，阶段：${stageName}，最终好感度：${finalAffinity}/100\n完整对话：\n${historyText}
+        userPrompt: `对象：${persona.name}，阶段：${stageName}，总互动轮次：${userTurns}，最终好感度：${finalAffinity}/100\n${formatConversationSummaryBlock(debriefSummary)}完整/近期对话：\n${historyText}
 严格返回 JSON：
 {
   "overallVerdict": "总评（2-3句）",

@@ -78,8 +78,17 @@ function sanitizeSeedLocalData(raw?: Record<string, string>): Record<string, str
     if (count >= MAX_SEED_KEYS) break;
     if (typeof key !== 'string' || typeof value !== 'string') continue;
     if (!key.startsWith(ALLOWED_SEED_KEY_PREFIX)) continue;
-    // Never embed secrets or API keys if any ever appeared
+    // Never embed device-local LAN endpoints or secrets/API keys
+    if (key === 'tongpin_ios_offline_nonsecret_prefs_v1') continue;
     if (/api.?key|secret|token|password/i.test(key)) continue;
+    if (
+      /AIza[0-9A-Za-z_-]{30,}/.test(value) ||
+      /\bsk-ant-[A-Za-z0-9_-]{20,}\b/.test(value) ||
+      /\bsk-[A-Za-z0-9_-]{24,}\b/.test(value) ||
+      /\bghp_[A-Za-z0-9]{30,}\b/.test(value)
+    ) {
+      continue;
+    }
 
     const entryBytes = Buffer.byteLength(key, 'utf8') + Buffer.byteLength(value, 'utf8');
     if (totalBytes + entryBytes > MAX_SEED_TOTAL_BYTES) continue;

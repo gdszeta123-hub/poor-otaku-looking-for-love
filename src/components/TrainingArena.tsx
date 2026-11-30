@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -6,6 +6,7 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
+  ChevronUp,
   Clapperboard,
   Clock,
   CornerUpLeft,
@@ -31,10 +32,12 @@ import {
   NotebookPen,
   Plus,
   RotateCcw,
+  ScanEye,
   Send,
   Shuffle,
   SlidersHorizontal,
   Smile,
+  Target,
   TrendingDown,
   TrendingUp,
   X,
@@ -59,6 +62,7 @@ import {
 } from '../data/chatStickers';
 import {
   PERSONALITY_TRAITS,
+  getMaleOfflineApproachProfile,
   resolvePersonaTraits,
 } from '../data/personalityTraits';
 import type {
@@ -67,11 +71,13 @@ import type {
   ChatReplyReference,
   CoachAnalysis,
   CoachDimensionScores,
+  ConversationRollingSummary,
   DebriefTriggerReason,
   DynamicBadgeSessionSnapshot,
   HobbyKnowledgeEntry,
   OfflineApproachPhaseId,
   OfflineBodyLanguageFeedback,
+  OfflineEnvironmentObserveResult,
   Persona,
   PersonaReplyDelayStyle,
   PersonalityTraitId,
@@ -93,6 +99,12 @@ import type {
 } from '../types/training';
 import { AvatarImage } from './AvatarImage';
 import {
+  buildSlidingWindowHistory,
+  computeSlidingWindowPlan,
+  SLIDING_RECENT_WINDOW_MESSAGES,
+  SLIDING_SUMMARY_TRIGGER_TURNS,
+} from '../utils/conversationWindow';
+import {
   StickerBubble,
   StickerPickerPopover,
   VoiceMessageBubble,
@@ -101,7 +113,10 @@ import {
   AwkwardRescueDrawer,
   OfflineApproachFlowBar,
   OfflineBodyLanguageCard,
+  OfflineEnvironmentObserveDrawer,
   OfflineSceneObservationCard,
+  Stage0EnvOnboardingOverlay,
+  getStageComposerPlaceholder,
 } from './OfflineApproachWidgets';
 import {
   PersonalityTraitIconStrip,
@@ -127,6 +142,7 @@ import {
   DIFFICULTY_BOOST_STORAGE_KEY,
   SHOW_CHAT_AFFINITY_STORAGE_KEY,
   buildPrivacySafeProfile,
+  sanitizeTextForPrivacy,
 } from '../utils/privacyGuard';
 import { useViewportLayout, type ViewportMode } from '../hooks/useViewportLayout';
 
@@ -179,6 +195,8 @@ interface TrainingArenaProps {
   viewportMode?: ViewportMode;
   hiddenPresetCount: number;
   privacyMaskEnabled?: boolean;
+  slidingSummaryEnabled?: boolean;
+  onToggleSlidingSummary?: () => void;
   onSyncCustomHobbies?: (
     topics: Array<{ name: string; category: 'game' | 'hobby' }>,
     forceRefresh?: boolean
@@ -236,7 +254,15 @@ function getInitialAffinity(stageId: TrainingStageId): number {
   }
 }
 
-function getEffectiveInitialAffinity(stageId: TrainingStageId, difficultyBoost: boolean): number {
+function getEffectiveInitialAffinity(
+  stageId: TrainingStageId,
+  difficultyBoost: boolean,
+  targetPersona?: Persona,
+  userGender?: UserGender
+): number {
+  if (stageId === 'stranger_approach' && userGender === 'male' && targetPersona) {
+    return getMaleOfflineApproachProfile(targetPersona, { difficultyBoost }).initialAffinity;
+  }
   const base = getInitialAffinity(stageId);
   const floor = stageId === 'stranger_approach' ? 18 : 25;
   return difficultyBoost ? Math.max(floor, base - 6) : base;
@@ -254,6 +280,8 @@ export function TrainingArena({
   viewportMode: viewportModeProp,
   hiddenPresetCount,
   privacyMaskEnabled = false,
+  slidingSummaryEnabled = true,
+  onToggleSlidingSummary,
   onSyncCustomHobbies,
   onSwitchGender,
   onSwitchToFastEngine,
@@ -288,10 +316,46 @@ export function TrainingArena({
   const scenarioScripts = getScenarioScriptsForGender(userProfile.gender);
   const stageScenarioScripts = getScenarioScriptsForStage(userProfile.gender, stage.id);
   const outboundProfile = buildPrivacySafeProfile(userProfile, privacyMaskEnabled);
+  const sanitizeOutboundText = (text: string) =>
+    privacyMaskEnabled ? sanitizeTextForPrivacy(text) : text;
+  const sanitizeOutboundHistory = (list: ChatMessage[]): ChatMessage[] =>
+    privacyMaskEnabled
+      ? list.map((msg) => ({
+          ...msg,
+          text: sanitizeTextForPrivacy(msg.text),
+          replyTo: msg.replyTo
+            ? { ...msg.replyTo, textPreview: sanitizeTextForPrivacy(msg.replyTo.textPreview) }
+            : msg.replyTo,
+        }))
+      : list;
+  const sanitizeSummaryForOutbound = (
+    summary: ConversationRollingSummary | null
+  ): ConversationRollingSummary | undefined => {
+    if (!summary) return undefined;
+    if (!privacyMaskEnabled) return summary;
+    return {
+      ...summary,
+      summaryText: sanitizeOutboundText(summary.summaryText),
+      emotionalArc: sanitizeOutboundText(summary.emotionalArc),
+      keyFacts: summary.keyFacts.map((item) => sanitizeOutboundText(item)),
+      openThreads: summary.openThreads.map((item) => sanitizeOutboundText(item)),
+      avoidNotes: summary.avoidNotes.map((item) => sanitizeOutboundText(item)),
+    };
+  };
 
-  const buildInitialMessages = (targetPersona: Persona, targetStageId: TrainingStageId): ChatMessage[] => {
+  const buildInitialMessages = (
+    targetPersona: Persona,
+    targetStageId: TrainingStageId,
+    boosted = false
+  ): ChatMessage[] => {
     const opening = targetPersona.defaultOpenings[targetStageId] ?? targetPersona.defaultOpenings.icebreaker;
     const isMaleOfflineOpening = targetStageId === 'stranger_approach' && !isFemaleUser;
+    const maleProfile = isMaleOfflineOpening
+      ? getMaleOfflineApproachProfile(targetPersona, {
+          difficultyBoost: boosted,
+          primaryGame: targetPersona.favoriteGames[0] || userProfile.favoriteGames[0],
+        })
+      : null;
     return [
       {
         id: `sys-${Date.now()}`,
@@ -302,13 +366,13 @@ export function TrainingArena({
       {
         id: `open-${Date.now() + 1}`,
         role: 'persona',
-        text: opening.firstMessage,
+        text: maleProfile ? maleProfile.stateObservation : opening.firstMessage,
         isSceneObservation: isMaleOfflineOpening,
         moodLabel:
           targetStageId === 'stranger_approach'
             ? isFemaleUser
               ? '礼貌搭话'
-              : '未主动搭话'
+              : maleProfile?.initialMoodLabel || '未主动搭话'
             : '自然开启对话',
         timestamp: new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }),
         sentAtMs: Date.now(),
@@ -345,10 +409,15 @@ export function TrainingArena({
   }, [difficultyBoostMap]);
 
   const [messages, setMessages] = useState<ChatMessage[]>(() =>
-    buildInitialMessages(persona, stage.id)
+    buildInitialMessages(persona, stage.id, Boolean(difficultyBoostMap[persona.id]))
   );
   const [affinity, setAffinity] = useState<number>(() =>
-    getEffectiveInitialAffinity(stage.id, Boolean(difficultyBoostMap[persona.id]))
+    getEffectiveInitialAffinity(
+      stage.id,
+      Boolean(difficultyBoostMap[persona.id]),
+      persona,
+      userProfile.gender
+    )
   );
   const [lastDelta, setLastDelta] = useState<number | null>(null);
   const [currentMood, setCurrentMood] = useState<string>('自然开启对话');
@@ -531,12 +600,104 @@ export function TrainingArena({
   const [focusedTraitId, setFocusedTraitId] = useState<PersonalityTraitId | null>(null);
   const [lastTraitFeedback, setLastTraitFeedback] = useState<TraitTriggerFeedback | null>(null);
 
-  // Stage 00 Offline Approach: Three-phase flow (环境观察 / 话题启动 / 礼貌撤离), body-language feedback & awkwardness rescue drawer state
+  // Stage 00 Offline Approach: Three-phase flow, dynamic environment observation, body-language feedback & awkwardness rescue drawer state
   const [offlineApproachPhase, setOfflineApproachPhase] =
     useState<OfflineApproachPhaseId>('observe');
   const [isAwkwardRescueOpen, setIsAwkwardRescueOpen] = useState(false);
   const [latestOfflineBodyLanguage, setLatestOfflineBodyLanguage] =
     useState<OfflineBodyLanguageFeedback | null>(null);
+  const [isEnvObserveOpen, setIsEnvObserveOpen] = useState(false);
+  const [envObserveResult, setEnvObserveResult] =
+    useState<OfflineEnvironmentObserveResult | null>(null);
+  const [isObservingEnv, setIsObservingEnv] = useState(false);
+  const [envObserveError, setEnvObserveError] = useState<string | null>(null);
+  const envObserveAbortRef = useRef<AbortController | null>(null);
+
+  // Stage 00 First-Time Onboarding Coachmark Layer
+  const STAGE0_ONBOARDING_KEY = 'tongpin_stage0_env_onboarding_v1';
+  const [hasSeenStage0Onboarding, setHasSeenStage0Onboarding] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(STAGE0_ONBOARDING_KEY) === 'seen';
+    } catch {
+      return false;
+    }
+  });
+  const [showStage0Onboarding, setShowStage0Onboarding] = useState(false);
+
+  const markStage0OnboardingSeen = useCallback(() => {
+    setHasSeenStage0Onboarding(true);
+    try {
+      window.localStorage.setItem(STAGE0_ONBOARDING_KEY, 'seen');
+    } catch {
+      // ignore storage quota / private mode errors
+    }
+  }, []);
+
+  // Desktop & Tablet Top Control Strip Auto-Collapse State (collapses automatically once conversation starts)
+  const [isControlStripCollapsed, setIsControlStripCollapsed] = useState(false);
+
+  // Stage Objective Box Expand/Collapse State + Floating Quick Objective Guide Popover
+  const OBJECTIVE_EXPANDED_STORAGE_KEY = 'tongpin_stage_objective_expanded_v1';
+  const [isObjectiveExpanded, setIsObjectiveExpanded] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(OBJECTIVE_EXPANDED_STORAGE_KEY) !== 'false';
+    } catch {
+      return true;
+    }
+  });
+  const [showFloatingObjectiveGuide, setShowFloatingObjectiveGuide] = useState(false);
+  const floatingObjectiveGuideRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        OBJECTIVE_EXPANDED_STORAGE_KEY,
+        isObjectiveExpanded ? 'true' : 'false'
+      );
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [isObjectiveExpanded]);
+
+  useEffect(() => {
+    if (!showFloatingObjectiveGuide) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (
+        floatingObjectiveGuideRef.current &&
+        !floatingObjectiveGuideRef.current.contains(e.target as Node)
+      ) {
+        setShowFloatingObjectiveGuide(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setShowFloatingObjectiveGuide(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown, true);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown, true);
+    };
+  }, [showFloatingObjectiveGuide]);
+
+  // Mobile composer focus, virtual keyboard anti-occlusion & auto-expanding textarea scroll state
+  const [isComposerFocused, setIsComposerFocused] = useState(false);
+  const [isMobileKeyboardOpen, setIsMobileKeyboardOpen] = useState(false);
+  const [isTextareaScrollable, setIsTextareaScrollable] = useState(false);
+  const composerFooterRef = useRef<HTMLDivElement | null>(null);
+  const composerBlurTimerRef = useRef<number | null>(null);
+
+  const maleOfflineProfile =
+    isOfflineApproachStage && !isFemaleUser
+      ? getMaleOfflineApproachProfile(persona, {
+          difficultyBoost: isDifficultyBoosted,
+          venueLabel: activeScript?.location,
+          primaryGame: persona.favoriteGames[0] || userProfile.favoriteGames[0],
+        })
+      : null;
 
   useEffect(() => {
     if (isOfflineApproachStage) {
@@ -545,10 +706,48 @@ export function TrainingArena({
       setOfflineApproachPhase('observe');
     } else {
       setIsAwkwardRescueOpen(false);
+      setIsEnvObserveOpen(false);
+      setEnvObserveResult(null);
+      setEnvObserveError(null);
       setLatestOfflineBodyLanguage(null);
       setOfflineApproachPhase('observe');
+      setShowStage0Onboarding(false);
     }
   }, [isOfflineApproachStage]);
+
+  // Trigger Stage 00 coachmark bubble automatically on first entry
+  useEffect(() => {
+    if (
+      !isOfflineApproachStage ||
+      hasSeenStage0Onboarding ||
+      isFocusMode ||
+      (isMobileViewport && mobileTab !== 'chat') ||
+      showMobileToolsSheet ||
+      showMobileSetupSheet ||
+      showDebriefModal
+    ) {
+      return;
+    }
+    const timerId = window.setTimeout(() => {
+      setShowStage0Onboarding(true);
+    }, 260);
+    return () => window.clearTimeout(timerId);
+  }, [
+    isOfflineApproachStage,
+    hasSeenStage0Onboarding,
+    isFocusMode,
+    isMobileViewport,
+    mobileTab,
+    showMobileToolsSheet,
+    showMobileSetupSheet,
+    showDebriefModal,
+  ]);
+
+  useEffect(() => {
+    if (isFocusMode) {
+      setShowStage0Onboarding(false);
+    }
+  }, [isFocusMode]);
 
   const handleOpenTraitInspector = (traitId: PersonalityTraitId) => {
     setFocusedTraitId(traitId);
@@ -593,6 +792,45 @@ export function TrainingArena({
   const [isLoadingIcebreakers, setIsLoadingIcebreakers] = useState(false);
   const [icebreakerError, setIcebreakerError] = useState<string | null>(null);
   const [isIcebreakerOpen, setIsIcebreakerOpen] = useState(false);
+
+  // Sliding-window conversation history rolling summary (long-session token optimization & memory consistency)
+  const [rollingSummary, setRollingSummary] = useState<ConversationRollingSummary | null>(null);
+  const [isSummarizingMemory, setIsSummarizingMemory] = useState(false);
+  const [isMemorySummaryExpanded, setIsMemorySummaryExpanded] = useState(false);
+  const [showSlidingSummaryPopover, setShowSlidingSummaryPopover] = useState(false);
+  const slidingSummaryPopoverRef = useRef<HTMLDivElement | null>(null);
+  const rollingSummaryRef = useRef<ConversationRollingSummary | null>(null);
+  rollingSummaryRef.current = rollingSummary;
+  const slidingSummaryEnabledRef = useRef<boolean>(slidingSummaryEnabled);
+  slidingSummaryEnabledRef.current = slidingSummaryEnabled;
+  const summaryInFlightRef = useRef(false);
+  const summaryAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    if (!slidingSummaryEnabled) {
+      if (summaryAbortRef.current) {
+        summaryAbortRef.current.abort();
+        summaryAbortRef.current = null;
+      }
+      summaryInFlightRef.current = false;
+      setIsSummarizingMemory(false);
+      setIsMemorySummaryExpanded(false);
+    }
+  }, [slidingSummaryEnabled]);
+
+  useEffect(() => {
+    if (!showSlidingSummaryPopover) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (
+        slidingSummaryPopoverRef.current &&
+        !slidingSummaryPopoverRef.current.contains(e.target as Node)
+      ) {
+        setShowSlidingSummaryPopover(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    return () => document.removeEventListener('mousedown', handlePointerDown);
+  }, [showSlidingSummaryPopover]);
 
   const chatStreamRef = useRef<HTMLDivElement | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
@@ -721,6 +959,9 @@ export function TrainingArena({
       }
       if (icebreakerAbortRef.current) {
         icebreakerAbortRef.current.abort();
+      }
+      if (envObserveAbortRef.current) {
+        envObserveAbortRef.current.abort();
       }
     };
   }, [cancelPendingDelivery]);
@@ -912,9 +1153,26 @@ export function TrainingArena({
     setLastTraitFeedback(null);
     setOfflineApproachPhase('observe');
     setIsAwkwardRescueOpen(false);
+    setIsEnvObserveOpen(false);
+    setEnvObserveResult(null);
+    setEnvObserveError(null);
+    if (envObserveAbortRef.current) {
+      envObserveAbortRef.current.abort();
+      envObserveAbortRef.current = null;
+    }
+    setIsObservingEnv(false);
     setLatestOfflineBodyLanguage(null);
     setSessionNotes([]);
     setQuotedNoteDraft(null);
+    if (summaryAbortRef.current) {
+      summaryAbortRef.current.abort();
+      summaryAbortRef.current = null;
+    }
+    summaryInFlightRef.current = false;
+    rollingSummaryRef.current = null;
+    setRollingSummary(null);
+    setIsSummarizingMemory(false);
+    setIsMemorySummaryExpanded(false);
   };
 
   const generateRandomOpeningForTarget = async (params: {
@@ -946,7 +1204,12 @@ export function TrainingArena({
       : `free::${targetPersona.id}::${targetStageId}`;
     const prevList = recentScriptOpeningsRef.current[historyKey] ?? [];
     const personaBoosted = Boolean(difficultyBoostMapRef.current[targetPersona.id]);
-    const startAff = getEffectiveInitialAffinity(targetStageId, personaBoosted);
+    const startAff = getEffectiveInitialAffinity(
+      targetStageId,
+      personaBoosted,
+      targetPersona,
+      userProfile.gender
+    );
 
     resetSessionTransientState(startAff);
     setIsGeneratingScenario(true);
@@ -1135,15 +1398,25 @@ export function TrainingArena({
       setScenarioLoadingMode(null);
     }
 
-    const initialMsgs = buildInitialMessages(persona, stage.id);
+    const initialMsgs = buildInitialMessages(persona, stage.id, personaBoosted);
     if (pendingMeta && initialMsgs[1]) {
       initialMsgs[1] = { ...initialMsgs[1], moodLabel: pendingMeta.moodLabel };
     }
 
-    const startAff = getEffectiveInitialAffinity(stage.id, personaBoosted);
+    const startAff = getEffectiveInitialAffinity(
+      stage.id,
+      personaBoosted,
+      persona,
+      userProfile.gender
+    );
     setMessages(initialMsgs);
     resetSessionTransientState(startAff);
-    setCurrentMood(pendingMeta?.moodLabel || '自然开启对话');
+    setCurrentMood(
+      pendingMeta?.moodLabel ||
+        (stage.id === 'stranger_approach' && !isFemaleUser
+          ? getMaleOfflineApproachProfile(persona, { difficultyBoost: personaBoosted }).initialMoodLabel
+          : '自然开启对话')
+    );
     setScenarioTag(pendingMeta?.scenarioTag || null);
   }, [persona.id, stage.id, activeScriptId, resetSignal]);
 
@@ -1212,14 +1485,175 @@ export function TrainingArena({
     .filter((d): d is CoachDimensionScores => Boolean(d));
   const isBusy = isSending || isGeneratingScenario || isTriggeringTwist || isBurstTyping;
 
-  // Keep starting affinity aligned when toggling Difficulty Boost before the first user message
+  // Auto-collapse top control strip once the drill formally starts so the chat box gets maximum vertical space
+  useEffect(() => {
+    if (drillStarted || userTurnCount > 0) {
+      setIsControlStripCollapsed(true);
+    } else {
+      setIsControlStripCollapsed(false);
+    }
+  }, [drillStarted, userTurnCount]);
+
+  // Keep starting affinity & Male Stage 00 trait-driven starting state aligned before the first user message
+  const primaryTraitSignature = activePersonaTraits.map((t) => t.id).join(',');
   useEffect(() => {
     if (userTurnCount !== 0) return;
     const targetStageId = activeScript ? activeScript.recommendedStageId : stage.id;
-    const nextAff = getEffectiveInitialAffinity(targetStageId, isDifficultyBoosted);
+    const nextAff = getEffectiveInitialAffinity(
+      targetStageId,
+      isDifficultyBoosted,
+      persona,
+      userProfile.gender
+    );
     setAffinity(nextAff);
     sessionInitialAffinityRef.current = nextAff;
-  }, [isDifficultyBoosted, userTurnCount, activeScript, stage.id]);
+
+    if (targetStageId === 'stranger_approach' && !isFemaleUser && !activeScript) {
+      const updatedProfile = getMaleOfflineApproachProfile(persona, {
+        difficultyBoost: isDifficultyBoosted,
+        primaryGame: persona.favoriteGames[0] || userProfile.favoriteGames[0],
+      });
+      setCurrentMood(updatedProfile.initialMoodLabel);
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.role === 'persona' && m.isSceneObservation
+            ? { ...m, text: updatedProfile.stateObservation, moodLabel: updatedProfile.initialMoodLabel }
+            : m
+        )
+      );
+    }
+  }, [
+    isDifficultyBoosted,
+    userTurnCount,
+    activeScript,
+    stage.id,
+    primaryTraitSignature,
+    persona,
+    userProfile.gender,
+    userProfile.favoriteGames,
+    isFemaleUser,
+  ]);
+
+  // Dynamic stage & scene-aware composer placeholder
+  const dynamicComposerPlaceholder = getStageComposerPlaceholder({
+    stageId: stage.id,
+    personaName: persona.name,
+    userGender: userProfile.gender,
+    primaryGame: persona.favoriteGames[0] || userProfile.favoriteGames[0] || '热门游戏',
+    offlineApproachPhase,
+    scriptId: activeScriptId,
+    contextText: activeScript
+      ? `${activeScript.title} ${activeScript.location} ${activeScript.summary}`
+      : messages.find((m) => m.role === 'system' && !m.twistEvent)?.text,
+    userTurnCount,
+    isMobileViewport,
+    isVoiceComposerMode,
+    hasBusyPause: Boolean(busyPauseState),
+    replyTargetPreview: replyTarget?.textPreview ?? null,
+    activeTwistTitle: activeTwist?.title ?? null,
+  });
+
+  // Mobile virtual keyboard detection & visualViewport layout anchor to prevent composer occlusion
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const root = document.documentElement;
+
+    const syncVisualViewport = () => {
+      if (!isMobileViewport) {
+        root.classList.remove('arena-keyboard-open');
+        root.style.removeProperty('--arena-vvh');
+        setIsMobileKeyboardOpen(false);
+        return;
+      }
+
+      const vv = window.visualViewport;
+      const vvHeight = vv ? vv.height : window.innerHeight;
+      const heightShrink = window.innerHeight - vvHeight;
+      const keyboardOpen = isComposerFocused || heightShrink > 110;
+
+      setIsMobileKeyboardOpen(keyboardOpen);
+      root.classList.toggle('arena-keyboard-open', keyboardOpen);
+
+      if (keyboardOpen) {
+        root.style.setProperty('--arena-vvh', `${Math.max(260, Math.round(vvHeight))}px`);
+        if (window.scrollY > 0) {
+          window.scrollTo(0, 0);
+        }
+      } else {
+        root.style.removeProperty('--arena-vvh');
+      }
+    };
+
+    syncVisualViewport();
+    const vv = window.visualViewport;
+    vv?.addEventListener('resize', syncVisualViewport);
+    vv?.addEventListener('scroll', syncVisualViewport);
+    window.addEventListener('resize', syncVisualViewport);
+
+    return () => {
+      vv?.removeEventListener('resize', syncVisualViewport);
+      vv?.removeEventListener('scroll', syncVisualViewport);
+      window.removeEventListener('resize', syncVisualViewport);
+      root.classList.remove('arena-keyboard-open');
+      root.style.removeProperty('--arena-vvh');
+    };
+  }, [isMobileViewport, isComposerFocused]);
+
+  useEffect(() => {
+    return () => {
+      if (composerBlurTimerRef.current !== null) {
+        window.clearTimeout(composerBlurTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Comfortable auto-expanding textarea height (adapts smoothly to multi-line text without clipping)
+  useLayoutEffect(() => {
+    const el = composerInputRef.current;
+    if (!el) return;
+    const minHeight = isMobileViewport ? 56 : 52;
+    const maxHeight = isMobileViewport ? (isMobileKeyboardOpen ? 116 : 144) : 136;
+
+    el.style.height = 'auto';
+    if (!inputText) {
+      el.style.height = `${minHeight}px`;
+      setIsTextareaScrollable(false);
+      return;
+    }
+
+    const nextHeight = Math.min(Math.max(el.scrollHeight, minHeight), maxHeight);
+    el.style.height = `${nextHeight}px`;
+    setIsTextareaScrollable(el.scrollHeight > maxHeight + 2);
+  }, [inputText, isMobileViewport, isMobileKeyboardOpen, dynamicComposerPlaceholder]);
+
+  const handleComposerFocus = () => {
+    if (composerBlurTimerRef.current !== null) {
+      window.clearTimeout(composerBlurTimerRef.current);
+      composerBlurTimerRef.current = null;
+    }
+    setIsComposerFocused(true);
+    if (!isMobileViewport) return;
+
+    const keepVisibleAboveKeyboard = () => {
+      const container = chatStreamRef.current;
+      if (container) {
+        container.scrollTop = container.scrollHeight;
+      }
+      composerFooterRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    };
+    window.setTimeout(keepVisibleAboveKeyboard, 120);
+    window.setTimeout(keepVisibleAboveKeyboard, 320);
+  };
+
+  const handleComposerBlur = () => {
+    if (composerBlurTimerRef.current !== null) {
+      window.clearTimeout(composerBlurTimerRef.current);
+    }
+    composerBlurTimerRef.current = window.setTimeout(() => {
+      setIsComposerFocused(false);
+      composerBlurTimerRef.current = null;
+    }, 140);
+  };
 
   const handleTogglePersonaDifficultyBoost = (targetPersonaId: string) => {
     if (isBusy) return;
@@ -1388,9 +1822,12 @@ export function TrainingArena({
       setShowMobileSetupSheet(true);
       return;
     }
+    setIsControlStripCollapsed(false);
     setHighlightedStep(step);
-    const targetNode = step === 'persona' ? personaRowRef.current : stageRowRef.current;
-    targetNode?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    window.requestAnimationFrame(() => {
+      const targetNode = step === 'persona' ? personaRowRef.current : stageRowRef.current;
+      targetNode?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
     if (highlightTimerRef.current !== null) {
       window.clearTimeout(highlightTimerRef.current);
     }
@@ -1436,6 +1873,8 @@ export function TrainingArena({
       const next = !prev;
       if (next) {
         setAssistResult(null);
+        setIsAwkwardRescueOpen(false);
+        setIsEnvObserveOpen(false);
         if (!isLoadingIcebreakers && (icebreakerSuggestions.length === 0 || icebreakerError)) {
           void fetchSmartIcebreakers({ forceRefresh: Boolean(icebreakerError) });
         }
@@ -1443,6 +1882,141 @@ export function TrainingArena({
       return next;
     });
   };
+
+  const fetchEnvironmentObservation = useCallback(
+    async (options?: { forceRefresh?: boolean }) => {
+      if (!isOfflineApproachStage) return;
+      if (envObserveAbortRef.current) {
+        envObserveAbortRef.current.abort();
+      }
+      const controller = new AbortController();
+      envObserveAbortRef.current = controller;
+
+      setIsObservingEnv(true);
+      setEnvObserveError(null);
+      try {
+        const res = await fetch('/api/chat/observe-environment', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            userProfile: outboundProfile,
+            persona,
+            stageName: stage.name,
+            openingContext: openingContextText ? sanitizeOutboundText(openingContextText) : undefined,
+            history: sanitizeOutboundHistory(
+              slidingSummaryEnabledRef.current
+                ? buildSlidingWindowHistory(messagesRef.current, rollingSummaryRef.current, 10).slice(-10)
+                : messagesRef.current.slice(-10)
+            ),
+            conversationSummary: slidingSummaryEnabledRef.current
+              ? sanitizeSummaryForOutbound(rollingSummaryRef.current)
+              : undefined,
+            offlineApproachPhase,
+            activeScript: activeScript
+              ? {
+                  title: activeScript.title,
+                  location: activeScript.location,
+                  atmosphere: activeScript.atmosphere,
+                  summary: activeScript.summary,
+                  coachingTip: activeScript.coachingTip,
+                }
+              : null,
+            previousHooks:
+              options?.forceRefresh && envObserveResult
+                ? envObserveResult.hooks.map((h) => h.topicPrompt)
+                : undefined,
+            difficultyBoost: isDifficultyBoosted,
+            apiEngine,
+            customHobbyKnowledge,
+          }),
+        });
+        const data = await parseApiJson<OfflineEnvironmentObserveResult>(
+          res,
+          '动态观察现场环境失败，请稍后重试。'
+        );
+        if (controller.signal.aborted) return;
+        if (!res.ok) {
+          throw new Error(data.error || '动态观察现场环境失败，请稍后重试。');
+        }
+        onEngineResponse(data.usedModel, data.fallbackTriggered);
+        setEnvObserveResult({
+          sceneSnapshot: data.sceneSnapshot,
+          hooks: Array.isArray(data.hooks) ? data.hooks.slice(0, 3) : [],
+          usedModel: data.usedModel,
+          fallbackTriggered: data.fallbackTriggered,
+        });
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        setEnvObserveError(
+          err instanceof Error ? err.message : '观察现场环境暂时不可用，请点击重试。'
+        );
+      } finally {
+        if (!controller.signal.aborted) {
+          setIsObservingEnv(false);
+        }
+      }
+    },
+    [
+      isOfflineApproachStage,
+      outboundProfile,
+      persona,
+      stage.name,
+      openingContextText,
+      offlineApproachPhase,
+      activeScript,
+      envObserveResult,
+      isDifficultyBoosted,
+      apiEngine,
+      customHobbyKnowledge,
+      onEngineResponse,
+    ]
+  );
+
+  const handleToggleEnvObserveDrawer = () => {
+    if (!isOfflineApproachStage) return;
+    markStage0OnboardingSeen();
+    setShowStage0Onboarding(false);
+    setDrillStarted(true);
+    setIsEnvObserveOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        setIsIcebreakerOpen(false);
+        setIsAwkwardRescueOpen(false);
+        setAssistResult(null);
+        if (!isObservingEnv && (!envObserveResult || envObserveError)) {
+          void fetchEnvironmentObservation({ forceRefresh: Boolean(envObserveError) });
+        }
+      }
+      return next;
+    });
+  };
+
+  const handleDismissStage0Onboarding = useCallback(() => {
+    markStage0OnboardingSeen();
+    setShowStage0Onboarding(false);
+  }, [markStage0OnboardingSeen]);
+
+  const handleTryStage0EnvOnboarding = useCallback(() => {
+    if (!isOfflineApproachStage) return;
+    markStage0OnboardingSeen();
+    setShowStage0Onboarding(false);
+    setDrillStarted(true);
+    setIsIcebreakerOpen(false);
+    setIsAwkwardRescueOpen(false);
+    setAssistResult(null);
+    setIsEnvObserveOpen(true);
+    if (!isObservingEnv && (!envObserveResult || envObserveError)) {
+      void fetchEnvironmentObservation({ forceRefresh: Boolean(envObserveError) });
+    }
+  }, [
+    isOfflineApproachStage,
+    markStage0OnboardingSeen,
+    isObservingEnv,
+    envObserveResult,
+    envObserveError,
+    fetchEnvironmentObservation,
+  ]);
 
   const handleChangeStage = (nextStageId: TrainingStageId) => {
     if (isSending || isTriggeringTwist) return;
@@ -1503,10 +2077,19 @@ export function TrainingArena({
       });
       return;
     }
-    const startAff = getEffectiveInitialAffinity(stage.id, isDifficultyBoosted);
-    setMessages(buildInitialMessages(persona, stage.id));
+    const startAff = getEffectiveInitialAffinity(
+      stage.id,
+      isDifficultyBoosted,
+      persona,
+      userProfile.gender
+    );
+    setMessages(buildInitialMessages(persona, stage.id, isDifficultyBoosted));
     resetSessionTransientState(startAff);
-    setCurrentMood('自然开启对话');
+    setCurrentMood(
+      stage.id === 'stranger_approach' && !isFemaleUser && maleOfflineProfile
+        ? maleOfflineProfile.initialMoodLabel
+        : '自然开启对话'
+    );
     setScenarioTag(null);
     setDrillStarted(false);
   };
@@ -1764,6 +2347,10 @@ export function TrainingArena({
       });
 
     try {
+      const activeSummary = slidingSummaryEnabledRef.current ? rollingSummaryRef.current : null;
+      const slidingWindowHistory = activeSummary
+        ? buildSlidingWindowHistory(baseHistory, activeSummary)
+        : baseHistory;
       const res = await fetch('/api/chat/turn', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1774,9 +2361,15 @@ export function TrainingArena({
           stageName: stage.name,
           stageObjective: stage.objective,
           currentAffinity: affinity,
-          history: baseHistory,
-          userMessage: trimmed,
-          replyTo: activeReplyTarget,
+          history: sanitizeOutboundHistory(slidingWindowHistory),
+          conversationSummary: sanitizeSummaryForOutbound(activeSummary),
+          userMessage: sanitizeOutboundText(trimmed),
+          replyTo: activeReplyTarget
+            ? {
+                ...activeReplyTarget,
+                textPreview: sanitizeOutboundText(activeReplyTarget.textPreview),
+              }
+            : activeReplyTarget,
           userMessageType,
           wasDoubleTextDuringBusy: wasDoubleText,
           offlineApproachPhase: effectiveOfflinePhase,
@@ -2091,6 +2684,9 @@ export function TrainingArena({
         }
       }
 
+      // Trigger lightweight sliding-window summarization in the background once conversation exceeds threshold (e.g. 20 turns)
+      void runSlidingWindowSummary(updatedMessages, sessionId);
+
       // Automatically trigger a surprise random twist on turns 3 and 6 when auto-twist mode is on
       if (autoTwistEnabled && !resolvedTwist && (nextUserTurns === 3 || nextUserTurns === 6)) {
         void handleTriggerRandomEvent(updatedMessages);
@@ -2107,12 +2703,77 @@ export function TrainingArena({
     }
   };
 
+  const runSlidingWindowSummary = async (
+    targetMessages: ChatMessage[],
+    expectedSessionId: number,
+    options?: { forceManual?: boolean }
+  ) => {
+    if (!slidingSummaryEnabledRef.current) return;
+    if (summaryInFlightRef.current) return;
+    const plan = computeSlidingWindowPlan(targetMessages, rollingSummaryRef.current);
+    const shouldRun = options?.forceManual ? plan.canManualSummarize : plan.shouldAutoSummarize;
+    if (!shouldRun || plan.unsummarizedEarlyMessages.length === 0 || !plan.nextLastSummarizedMessageId) {
+      return;
+    }
+
+    summaryInFlightRef.current = true;
+    setIsSummarizingMemory(true);
+    const controller = new AbortController();
+    summaryAbortRef.current = controller;
+
+    try {
+      const res = await fetch('/api/chat/summarize', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({
+          userProfile: outboundProfile,
+          persona,
+          stageName: stage.name,
+          previousSummary: sanitizeSummaryForOutbound(rollingSummaryRef.current),
+          messagesToSummarize: sanitizeOutboundHistory(plan.unsummarizedEarlyMessages),
+          lastSummarizedMessageId: plan.nextLastSummarizedMessageId,
+          summarizedMessageCount: plan.nextSummarizedMessageCount,
+          summarizedTurnCount: plan.nextSummarizedTurnCount,
+          apiEngine,
+        }),
+      });
+      const data = await parseApiJson<{
+        summary: ConversationRollingSummary;
+        usedModel?: string;
+        fallbackTriggered?: boolean;
+      }>(res, '早期对话摘要压缩失败');
+      if (
+        controller.signal.aborted ||
+        deliverySessionRef.current !== expectedSessionId ||
+        !slidingSummaryEnabledRef.current
+      ) {
+        return;
+      }
+      if (res.ok && data.summary && data.summary.summaryText) {
+        rollingSummaryRef.current = data.summary;
+        setRollingSummary(data.summary);
+      }
+    } catch {
+      // Non-fatal background optimization: keep existing window intact if lightweight summary fails
+    } finally {
+      if (summaryAbortRef.current === controller) {
+        summaryAbortRef.current = null;
+      }
+      summaryInFlightRef.current = false;
+      if (deliverySessionRef.current === expectedSessionId) {
+        setIsSummarizingMemory(false);
+      }
+    }
+  };
+
   const handleRequestAssist = async () => {
     if (isAssisting || isSending) return;
     setDrillStarted(true);
     setIsAssisting(true);
     setChatError(null);
     try {
+      const activeSummary = slidingSummaryEnabledRef.current ? rollingSummaryRef.current : null;
       const res = await fetch('/api/chat/assist', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -2121,8 +2782,11 @@ export function TrainingArena({
           persona,
           stageId: stage.id,
           stageName: stage.name,
-          history: messages,
-          draftHint: inputText.trim() || undefined,
+          history: sanitizeOutboundHistory(
+            activeSummary ? buildSlidingWindowHistory(messages, activeSummary) : messages
+          ),
+          conversationSummary: sanitizeSummaryForOutbound(activeSummary),
+          draftHint: inputText.trim() ? sanitizeOutboundText(inputText.trim()) : undefined,
           intelItems,
           apiEngine,
           toneStyle,
@@ -2189,6 +2853,7 @@ export function TrainingArena({
     setChatError(null);
 
     try {
+      const activeSummary = slidingSummaryEnabledRef.current ? rollingSummaryRef.current : null;
       const res = await fetch('/api/chat/debrief', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -2198,10 +2863,16 @@ export function TrainingArena({
           stageName: stage.name,
           scenarioTitle: activeScript?.title || scenarioTag || undefined,
           finalAffinity: resolvedAffinity,
-          history: targetHistory,
+          history: sanitizeOutboundHistory(
+            activeSummary
+              ? buildSlidingWindowHistory(targetHistory, activeSummary, 16)
+              : targetHistory
+          ),
+          conversationSummary: sanitizeSummaryForOutbound(activeSummary),
+          totalTurnsCount: turns,
           notes: sessionNotes.map((n) => ({
             category: n.category,
-            content: n.content,
+            content: sanitizeOutboundText(n.content),
             turnIndex: n.turnIndex,
           })),
           apiEngine,
@@ -2397,7 +3068,14 @@ export function TrainingArena({
     latestCoach?.betterReplyOptions[0];
 
   return (
-    <div className="arena-root-container w-full max-w-[1440px] mx-auto px-0 md:px-4 lg:px-8 py-0 md:py-4 lg:py-5 flex-1 min-h-0 md:flex-none flex flex-col md:block md:space-y-4 overflow-hidden md:overflow-visible">
+    <div
+      data-control-collapsed={isControlStripCollapsed ? 'true' : 'false'}
+      className={`arena-root-container w-full max-w-[1440px] mx-auto px-0 md:px-4 lg:px-8 flex-1 min-h-0 md:flex-none flex flex-col md:block overflow-hidden md:overflow-visible ${
+        isControlStripCollapsed
+          ? 'py-0 md:py-2.5 lg:py-3 md:space-y-2.5'
+          : 'py-0 md:py-4 lg:py-5 md:space-y-3.5'
+      }`}
+    >
       {/* Mobile Compact Header + Underline 3-Tab Switcher (< md) */}
       <div data-arena-mobile-header className="md:hidden bg-white border-b border-[#E4E7EC] shrink-0">
         <div className="px-3 py-1 flex items-center justify-between gap-2">
@@ -2554,7 +3232,91 @@ export function TrainingArena({
         </div>
       </div>
 
-      {/* Desktop & Tablet Workspace Control Strip: Persona + 5 Progressive Stages + Scripts */}
+      {/* Desktop & Tablet Workspace Control Strip: Auto-collapses into slim 1-row summary bar once conversation starts */}
+      {isControlStripCollapsed ? (
+        <section
+          data-arena-control-strip
+          className="hidden md:flex items-center justify-between gap-3 bg-white border border-[#E4E7EC] rounded-xl px-3.5 py-2"
+        >
+          <div className="flex items-center gap-2.5 min-w-0 text-xs">
+            <span className="font-medium text-[#1D429E] whitespace-nowrap shrink-0">
+              {isFemaleUser ? '女生版' : '男生版'}
+            </span>
+            <span aria-hidden="true" className="text-[#CBD5E1]">
+              ·
+            </span>
+            <span className="inline-flex items-center gap-1.5 font-semibold text-[#111827] whitespace-nowrap shrink-0">
+              <AvatarImage
+                src={persona.avatarUrl}
+                alt={persona.name}
+                fallbackText={persona.name}
+                className="w-5 h-5 rounded-full text-[10px] shrink-0"
+              />
+              <span>{persona.name}</span>
+            </span>
+            <span aria-hidden="true" className="text-[#CBD5E1]">
+              ·
+            </span>
+            <span
+              className={`font-medium whitespace-nowrap shrink-0 ${
+                stage.order === 0 ? 'text-[#B45309]' : 'text-[#334155]'
+              }`}
+            >
+              0{stage.order}. {stage.shortName}
+            </span>
+            <span aria-hidden="true" className="text-[#CBD5E1]">
+              ·
+            </span>
+            <span className="text-[#64748B] truncate">
+              {activeScript ? activeScript.shortTitle : scenarioTag || '自由演练'}
+            </span>
+            {isDifficultyBoosted && (
+              <>
+                <span aria-hidden="true" className="text-[#CBD5E1]">
+                  ·
+                </span>
+                <span className="inline-flex items-center gap-1 text-[#C2410C] font-medium whitespace-nowrap shrink-0">
+                  <Flame className="w-3 h-3" />
+                  难度增强
+                </span>
+              </>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleRandomOpening}
+              disabled={isBusy}
+              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[#526071] hover:text-[#2554C7] hover:bg-[#F8FAFC] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+              title="刷新一个全新的随机开场"
+            >
+              {scenarioLoadingMode === 'opening' ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Dices className="w-3.5 h-3.5" />
+              )}
+              <span>换个开场</span>
+            </button>
+            <button
+              type="button"
+              onClick={onOpenIntelView}
+              className="hidden lg:inline-flex items-center gap-1 px-2 py-1 text-xs text-[#64748B] hover:text-[#2554C7] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Globe className="w-3.5 h-3.5" />
+              <span>情报 {activeIntelCount}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsControlStripCollapsed(false)}
+              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[#1D429E] bg-[#EEF3FC] hover:bg-[#E0EAFA] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <span>切换对象/阶段</span>
+              <ChevronDown className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </section>
+      ) : (
       <section data-arena-control-strip className="hidden md:block bg-white border border-[#E4E7EC] rounded-xl p-3.5 lg:p-4 space-y-3">
         {/* Row 1: Gender Edition Switcher + Persona Switcher */}
         <div
@@ -2748,15 +3510,26 @@ export function TrainingArena({
             )}
           </div>
 
-          <button
-            type="button"
-            onClick={onOpenIntelView}
-            className="inline-flex items-center gap-1.5 text-xs text-[#526071] hover:text-[#2554C7] whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Globe className="w-3.5 h-3.5" />
-            <span>联网学习生效中：{activeIntelCount} 条情报</span>
-            <ArrowUpRight className="w-3.5 h-3.5" />
-          </button>
+          <div className="flex items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={onOpenIntelView}
+              className="inline-flex items-center gap-1.5 text-xs text-[#526071] hover:text-[#2554C7] whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Globe className="w-3.5 h-3.5" />
+              <span>联网学习：{activeIntelCount} 条</span>
+              <ArrowUpRight className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsControlStripCollapsed(true)}
+              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[#526071] hover:text-[#111827] bg-[#F8FAFC] hover:bg-[#EEF2F6] border border-[#E4E7EC] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              title="收起上方配置栏，给聊天对话框留出更大空间"
+            >
+              <span>收起配置</span>
+              <ChevronUp className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
 
         {lastDeletedPersona && (
@@ -2772,72 +3545,130 @@ export function TrainingArena({
           </div>
         )}
 
-        {/* Row 2: Special Stage 00 + 5 Progressive Relationship Stages + Random Opening Trigger */}
+        {/* Row 2: Special Stage 00 + 5 Progressive Relationship Stages + Full Stage Objective */}
         <div
           ref={stageRowRef}
-          className={`pt-3 border-t border-[#F1F5F9] flex flex-col lg:flex-row lg:items-center justify-between gap-3 rounded-lg transition-all ${
+          className={`pt-3 border-t border-[#F1F5F9] flex flex-col gap-2 rounded-lg transition-all ${
             highlightedStep === 'stage'
               ? 'ring-2 ring-[#2554C7]/40 bg-[#F8FAFF] px-2 pb-2 -mx-2'
               : ''
           }`}
         >
-          <div className="flex items-center gap-1 p-1 bg-[#F1F5F9] rounded-lg overflow-x-auto shrink-0">
-            {TRAINING_STAGES.map((st) => {
-              const isSelected = st.id === stage.id;
-              const isZero = st.order === 0;
-              return (
-                <button
-                  key={st.id}
-                  type="button"
-                  onClick={() => handleChangeStage(st.id)}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    isSelected
-                      ? isZero
-                        ? 'bg-white text-[#B45309] shadow-xs ring-1 ring-[#F59E0B]/30'
-                        : 'bg-white text-[#111827] shadow-xs'
-                      : isZero
-                        ? 'text-[#B45309] hover:bg-white/70'
-                        : 'text-[#526071] hover:text-[#111827]'
-                  }`}
-                >
-                  {isZero && (
-                    <span
-                      className="w-1.5 h-1.5 rounded-full bg-[#F59E0B] shrink-0"
-                      aria-hidden="true"
-                    />
-                  )}
-                  <span>
-                    0{st.order}. {st.shortName}
-                  </span>
-                </button>
-              );
-            })}
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex items-center gap-1 p-1 bg-[#F1F5F9] rounded-lg overflow-x-auto max-w-full">
+              {TRAINING_STAGES.map((st) => {
+                const isSelected = st.id === stage.id;
+                const isZero = st.order === 0;
+                return (
+                  <button
+                    key={st.id}
+                    type="button"
+                    onClick={() => handleChangeStage(st.id)}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      isSelected
+                        ? isZero
+                          ? 'bg-white text-[#B45309] shadow-xs ring-1 ring-[#F59E0B]/30'
+                          : 'bg-white text-[#111827] shadow-xs'
+                        : isZero
+                          ? 'text-[#B45309] hover:bg-white/70'
+                          : 'text-[#526071] hover:text-[#111827]'
+                    }`}
+                  >
+                    {isZero && (
+                      <span
+                        className="w-1.5 h-1.5 rounded-full bg-[#F59E0B] shrink-0"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span>
+                      0{st.order}. {st.shortName}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setIsObjectiveExpanded((prev) => !prev)}
+                aria-expanded={isObjectiveExpanded}
+                aria-controls="stage-objective-detail-box"
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  isObjectiveExpanded
+                    ? 'bg-[#F8FAFF] border-[#C7D7F7] text-[#1D429E] hover:bg-[#EEF3FC]'
+                    : 'bg-white border-[#D0D5DD] text-[#475569] hover:border-[#2554C7] hover:text-[#2554C7]'
+                }`}
+                title={
+                  isObjectiveExpanded
+                    ? '收起详细目标展示框，获得更多对话空间'
+                    : '展开查看本阶段详细目标与核心要求'
+                }
+              >
+                <Target className="w-3.5 h-3.5 shrink-0" />
+                <span>{isObjectiveExpanded ? '收起目标' : '展开目标'}</span>
+                {isObjectiveExpanded ? (
+                  <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={handleRandomOpening}
+                disabled={isBusy}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#344054] bg-white border border-[#D0D5DD] hover:border-[#2554C7] hover:text-[#2554C7] disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                title={
+                  activeScript
+                    ? `保留「${activeScript.shortTitle}」剧本主题，随机刷新一段全新开场剧情`
+                    : '保留当前对象与阶段，随机刷新一个全新的突发开场'
+                }
+              >
+                {scenarioLoadingMode === 'opening' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Dices className="w-3.5 h-3.5" />
+                )}
+                {activeScript ? '换个剧本开场' : '换个随机开场'}
+              </button>
+            </div>
           </div>
 
-          <div className="flex items-center justify-between lg:justify-end gap-3 min-w-0">
-            <p className="text-xs text-[#526071] truncate max-w-md" title={stage.objective}>
-              {scenarioTag ? `当前情境：${scenarioTag} · ` : ''}
-              本阶段目标：{stage.objective}
-            </p>
-            <button
-              type="button"
-              onClick={handleRandomOpening}
-              disabled={isBusy}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#344054] bg-white border border-[#D0D5DD] hover:border-[#2554C7] hover:text-[#2554C7] disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              title={
-                activeScript
-                  ? `保留「${activeScript.shortTitle}」剧本主题，随机刷新一段全新开场剧情`
-                  : '保留当前对象与阶段，随机刷新一个全新的突发开场'
-              }
+          {isObjectiveExpanded && (
+            <div
+              id="stage-objective-detail-box"
+              className="rounded-lg bg-[#F8FAFC] border border-[#E6ECF5] px-3 py-2 flex items-start justify-between gap-3"
             >
-              {scenarioLoadingMode === 'opening' ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Dices className="w-3.5 h-3.5" />
-              )}
-              {activeScript ? '换个剧本开场' : '换个随机开场'}
-            </button>
-          </div>
+              <div className="min-w-0 flex-1 space-y-1 text-xs leading-relaxed text-[#526071]">
+                <p className="break-words">
+                  {scenarioTag && (
+                    <>
+                      <span className="font-medium text-[#344054]">当前情境：{scenarioTag}</span>
+                      <span className="mx-1.5 text-[#CBD5E1]" aria-hidden="true">
+                        ·
+                      </span>
+                    </>
+                  )}
+                  <span className="font-semibold text-[#111827]">本阶段目标：</span>
+                  <span>{stage.objective}</span>
+                </p>
+                <p className="text-[11px] text-[#64748B] break-words">
+                  <span className="font-medium text-[#475569]">核心要求：</span>
+                  <span>{stage.goutoujunshiFocus}</span>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsObjectiveExpanded(false)}
+                className="inline-flex items-center gap-0.5 text-[11px] font-medium text-[#64748B] hover:text-[#1D429E] whitespace-nowrap shrink-0 pt-0.5 cursor-pointer"
+                title="收起详细目标展示框（练习中仍可通过对话框右上角悬浮「目标指引」快速查看）"
+              >
+                <span>收起</span>
+                <ChevronUp className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Row 3: Stage-Matched Immersive Preset Scenario Scripts */}
@@ -2905,6 +3736,7 @@ export function TrainingArena({
           ) : null}
         </div>
       </section>
+      )}
 
       {/* Main Responsive Two-Zone Sandbox Layout (Media-Query Grid / Flex Reflow) */}
       <div className="arena-sandbox-grid" data-viewport={viewportMode}>
@@ -2947,65 +3779,65 @@ export function TrainingArena({
             </button>
           </div>
 
-          {/* Desktop & Tablet Persona Info & Affinity Header */}
-          <div data-arena-chat-header className="hidden md:flex px-4 lg:px-5 py-3 lg:py-3.5 border-b border-[#E4E7EC] flex-wrap items-center justify-between gap-2.5 lg:gap-4">
-            <div className="flex items-center gap-3.5 min-w-0">
+          {/* Desktop & Tablet Persona Info & Affinity Header (Compact Single-Row to Maximize Chat Height) */}
+          <div data-arena-chat-header className="hidden md:flex px-4 py-2.5 border-b border-[#E4E7EC] items-center justify-between gap-3 shrink-0">
+            <div className="flex items-center gap-2.5 min-w-0 flex-1">
               <AvatarImage
                 src={persona.avatarUrl}
                 alt={`${persona.name}的头像`}
                 fallbackText={persona.name}
-                className="w-11 h-11 rounded-full border border-[#E4E7EC] shrink-0"
+                className="w-9 h-9 rounded-full border border-[#E4E7EC] shrink-0"
               />
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="text-base font-semibold text-[#111827] truncate">
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2 min-w-0">
+                  <h2 className="text-sm font-semibold text-[#111827] truncate shrink-0">
                     {persona.name}
                   </h2>
-                  <span className="text-xs text-[#526071] whitespace-nowrap">
-                    {persona.age}岁 · {persona.occupation} · {persona.mbti}
+                  <span className="text-[11px] text-[#64748B] truncate">
+                    {persona.age}岁 · {persona.occupation} · {persona.mbti} · {currentMood}
                   </span>
                   {isDifficultyBoosted && (
-                    <span className="inline-flex items-center gap-1 text-xs font-medium text-[#C2410C] whitespace-nowrap">
-                      <Flame className="w-3.5 h-3.5" />
+                    <span className="inline-flex items-center gap-0.5 text-[11px] font-medium text-[#C2410C] whitespace-nowrap shrink-0">
+                      <Flame className="w-3 h-3" />
                       难度增强
                     </span>
                   )}
                 </div>
-                <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
+                <div className="mt-1 flex items-center gap-2 min-w-0 overflow-hidden">
                   <PersonalityTraitIconStrip
                     traits={activePersonaTraits}
                     activeFeedback={lastTraitFeedback}
-                    variant="badge"
+                    variant="compact"
                     onSelectTrait={handleOpenTraitInspector}
                   />
-                  <span className="text-xs text-[#64748B] truncate">
-                    常玩：{persona.favoriteGames.slice(0, 3).join(' / ')} · 状态：{currentMood}
-                    {toneStyle !== 'default' ? ` · 语调：${activeToneOption.label}` : ''}
+                  <span className="hidden xl:inline text-[11px] text-[#64748B] truncate">
+                    常玩：{persona.favoriteGames.slice(0, 2).join(' / ')}
+                    {toneStyle !== 'default' ? ` · ${activeToneOption.label}` : ''}
                   </span>
                 </div>
               </div>
             </div>
 
-            {/* Live Affinity Meter (Toggleable) + Inner Thought Toggle + Export Transcript */}
-            <div className="flex items-center gap-2.5 shrink-0">
+            {/* Live Affinity Meter + Compact Action Controls (Guaranteed Single Row) */}
+            <div className="flex items-center gap-1.5 shrink-0">
               {showAffinity && (
-                <div className="w-32">
-                  <div className="flex items-center justify-between text-xs font-mono-num">
-                    <span className="text-[#526071]">好感度</span>
+                <div className="w-24 mr-1">
+                  <div className="flex items-center justify-between text-[11px] font-mono-num">
+                    <span className="text-[#64748B]">好感</span>
                     <span className="font-semibold text-[#111827]">
-                      {affinity}/100
+                      {affinity}
                       {lastDelta !== null && lastDelta !== 0 && (
                         <span
-                          className={`ml-1 ${
+                          className={`ml-0.5 ${
                             lastDelta > 0 ? 'text-[#15803D]' : 'text-[#DC2626]'
                           }`}
                         >
-                          ({lastDelta > 0 ? `+${lastDelta}` : lastDelta})
+                          {lastDelta > 0 ? `+${lastDelta}` : lastDelta}
                         </span>
                       )}
                     </span>
                   </div>
-                  <div className="mt-1.5 h-1.5 bg-[#E4E7EC] rounded-full overflow-hidden">
+                  <div className="mt-1 h-1 bg-[#E4E7EC] rounded-full overflow-hidden">
                     <div
                       className={`h-full transition-all duration-300 ${
                         affinity >= 70
@@ -3025,7 +3857,7 @@ export function TrainingArena({
                 role="switch"
                 aria-checked={showAffinity}
                 onClick={() => setShowAffinity((v) => !v)}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   showAffinity
                     ? 'bg-[#EEF3FC] border-[#C7D7F7] text-[#1D429E]'
                     : 'bg-[#F7F8FA] border-[#E4E7EC] text-[#475569] hover:text-[#111827] hover:bg-[#EEF2F6]'
@@ -3033,36 +3865,28 @@ export function TrainingArena({
                 title="切换是否在聊天界面显示好感数值与单轮好感波动"
               >
                 <Heart className={`w-3.5 h-3.5 ${showAffinity ? 'fill-[#2554C7] text-[#2554C7]' : ''}`} />
-                <span>好感数值</span>
-                <span
-                  aria-hidden="true"
-                  className={`relative inline-flex h-4 w-7 items-center rounded-full transition-colors ${
-                    showAffinity ? 'bg-[#2554C7]' : 'bg-[#CBD5E1]'
-                  }`}
-                >
-                  <span
-                    className={`inline-block h-3 w-3 rounded-full bg-white shadow-xs transition-transform ${
-                      showAffinity ? 'translate-x-3.5' : 'translate-x-0.5'
-                    }`}
-                  />
-                </span>
+                <span>好感</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => setShowInnerThought((v) => !v)}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#475569] hover:text-[#111827] bg-[#F7F8FA] hover:bg-[#EEF2F6] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  showInnerThought
+                    ? 'bg-[#F7F8FA] border-[#E4E7EC] text-[#475569] hover:text-[#111827] hover:bg-[#EEF2F6]'
+                    : 'bg-white border-[#E4E7EC] text-[#94A3B8] hover:text-[#475569]'
+                }`}
                 title="切换是否显示对方的真实内心想法"
               >
                 {showInnerThought ? (
                   <>
                     <Eye className="w-3.5 h-3.5" />
-                    内心OS
+                    <span>内心OS</span>
                   </>
                 ) : (
                   <>
                     <EyeOff className="w-3.5 h-3.5" />
-                    隐藏OS
+                    <span>隐藏OS</span>
                   </>
                 )}
               </button>
@@ -3071,11 +3895,11 @@ export function TrainingArena({
                 type="button"
                 onClick={handleToggleFocusMode}
                 aria-pressed={isFocusMode}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#344054] hover:text-[#1D429E] bg-[#F7F8FA] hover:bg-[#EEF3FC] border border-[#E4E7EC] hover:border-[#C7D7F7] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-[#344054] hover:text-[#1D429E] bg-[#F7F8FA] hover:bg-[#EEF3FC] border border-[#E4E7EC] hover:border-[#C7D7F7] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 title="进入专注模式：隐藏顶部导航与侧边栏，全屏沉浸演练（Esc 退出）"
               >
                 <Maximize2 className="w-3.5 h-3.5" />
-                <span>专注模式</span>
+                <span>专注</span>
               </button>
 
               <div className="relative" ref={exportMenuRef}>
@@ -3085,7 +3909,7 @@ export function TrainingArena({
                   disabled={messages.length === 0}
                   aria-expanded={showExportMenu}
                   aria-haspopup="menu"
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45 ${
+                  className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45 ${
                     exportFeedback
                       ? 'bg-[#F0FDF4] border-[#BBF7D0] text-[#15803D]'
                       : showExportMenu
@@ -3102,8 +3926,8 @@ export function TrainingArena({
                   ) : (
                     <>
                       <Download className="w-3.5 h-3.5" />
-                      导出对话
-                      <ChevronDown className="w-3.5 h-3.5 text-[#64748B]" />
+                      <span>导出</span>
+                      <ChevronDown className="w-3 h-3 text-[#64748B]" />
                     </>
                   )}
                 </button>
@@ -3201,8 +4025,8 @@ export function TrainingArena({
             />
           )}
 
-          {/* Immersive Scenario Script Atmosphere Strip */}
-          {activeScript && (
+          {/* Immersive Scenario Script Atmosphere Strip (avoid duplicating venue header on Stage 00) */}
+          {activeScript && !(drillStarted && isOfflineApproachStage) && (
             <div data-arena-script-strip className="px-3.5 py-2 md:px-5 md:py-2.5 bg-[#F8FAFF] border-b border-[#E4E7EC] flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs shrink-0">
               <div className="flex items-center gap-x-1.5 text-[#1D429E] min-w-0">
                 <MapPin className="w-3.5 h-3.5 shrink-0" />
@@ -3218,7 +4042,7 @@ export function TrainingArena({
             </div>
           )}
 
-          {/* Stage 00 Dedicated Three-Phase Preset Drill Flow (环境观察 → 话题启动 → 礼貌撤离) */}
+          {/* Stage 00 Dedicated Three-Phase Preset Drill Flow (Slim bar by default; expands on demand) */}
           {drillStarted && isOfflineApproachStage && (
             <OfflineApproachFlowBar
               activePhase={offlineApproachPhase}
@@ -3230,6 +4054,16 @@ export function TrainingArena({
               userTurnCount={userTurnCount}
               latestBodyLanguage={latestOfflineBodyLanguage}
               disabled={isBusy}
+              isObservingEnv={isObservingEnv}
+              isEnvObserveOpen={isEnvObserveOpen}
+              collapseTrigger={
+                isEnvObserveOpen ||
+                isAwkwardRescueOpen ||
+                isIcebreakerOpen ||
+                Boolean(assistResult)
+              }
+              onObserveEnvironment={handleToggleEnvObserveDrawer}
+              onOpenOnboarding={() => setShowStage0Onboarding(true)}
               onFillInput={(text) => {
                 setInputText(text);
                 window.requestAnimationFrame(() => composerInputRef.current?.focus());
@@ -3243,7 +4077,123 @@ export function TrainingArena({
             />
           )}
 
-          {/* Chat Message Stream or Guided Initialization Panel */}
+          {/* Chat Message Stream + Floating Helper Drawers (keeps composer always pinned & chat spacious) */}
+          <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
+          {/* Floating Quick Objective Guide Button & Popover (always reachable during practice or when top objective box is collapsed) */}
+          {(drillStarted ||
+            userTurnCount > 0 ||
+            !isObjectiveExpanded ||
+            isControlStripCollapsed ||
+            isMobileViewport) && (
+            <div
+              ref={floatingObjectiveGuideRef}
+              className="absolute top-2.5 right-3 md:top-3 md:right-4 z-20 flex flex-col items-end pointer-events-none"
+            >
+              <button
+                type="button"
+                onClick={() => setShowFloatingObjectiveGuide((prev) => !prev)}
+                aria-expanded={showFloatingObjectiveGuide}
+                aria-haspopup="dialog"
+                className={`pointer-events-auto inline-flex items-center gap-1.5 min-h-[34px] md:min-h-[30px] px-2.5 py-1.5 rounded-lg text-xs font-medium border shadow-xs backdrop-blur-sm transition-colors whitespace-nowrap cursor-pointer ${
+                  showFloatingObjectiveGuide
+                    ? 'bg-[#2554C7] border-[#2554C7] text-white'
+                    : 'bg-white/92 border-[#D6E0EE] text-[#334155] hover:border-[#2554C7] hover:text-[#1D429E]'
+                }`}
+                title="快速查看本阶段目标与核心要求"
+              >
+                <Target className="w-3.5 h-3.5 shrink-0" />
+                <span>目标指引</span>
+              </button>
+
+              {showFloatingObjectiveGuide && (
+                <div
+                  role="dialog"
+                  aria-label="本阶段目标指引"
+                  className="pointer-events-auto mt-1.5 w-[min(calc(100vw-1.75rem),360px)] max-h-[min(64vh,440px)] overflow-y-auto rounded-xl bg-white border border-[#DCE4F0] shadow-[0_14px_34px_rgba(15,23,42,0.14)] p-3.5 text-left space-y-3"
+                >
+                  <div className="flex items-start justify-between gap-2 pb-2 border-b border-[#F1F5F9]">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-[#111827]">
+                        <Target className="w-3.5 h-3.5 text-[#2554C7] shrink-0" />
+                        <span>
+                          0{stage.order}. {stage.shortName} · 目标指引
+                        </span>
+                      </div>
+                      {scenarioTag && (
+                        <div className="mt-0.5 text-[11px] text-[#64748B]">
+                          当前情境：{scenarioTag}
+                        </div>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowFloatingObjectiveGuide(false)}
+                      className="p-1 -mr-1 -mt-0.5 rounded-md text-[#64748B] hover:text-[#111827] hover:bg-[#F1F5F9] transition-colors cursor-pointer shrink-0"
+                      aria-label="关闭目标指引"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="text-[11px] font-semibold text-[#475569]">本阶段目标</div>
+                    <p className="text-xs text-[#111827] leading-relaxed">{stage.objective}</p>
+                  </div>
+
+                  <div className="space-y-1.5 pt-2 border-t border-[#F1F5F9]">
+                    <div className="text-[11px] font-semibold text-[#1D429E]">
+                      核心要求 · {stage.goutoujunshiFocus}
+                    </div>
+                    <div className="divide-y divide-[#F1F5F9]">
+                      {stage.coreMindsets.map((mindset, idx) => (
+                        <div key={mindset.title} className="py-1.5 first:pt-0.5 last:pb-0">
+                          <div className="flex items-baseline gap-1.5 text-xs font-medium text-[#111827]">
+                            <span className="font-mono-num text-[11px] text-[#2554C7] shrink-0">
+                              0{idx + 1}
+                            </span>
+                            <span>{mindset.title}</span>
+                          </div>
+                          <p className="mt-0.5 pl-5 text-[11px] text-[#526071] leading-relaxed">
+                            {mindset.tip}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5 pt-2 border-t border-[#F1F5F9] text-[11px] leading-relaxed">
+                    <p className="text-[#9A3412]">
+                      <span className="font-semibold">避坑提醒：</span>
+                      {stage.avoidTrap}
+                    </p>
+                    <p className="text-[#15803D]">
+                      <span className="font-semibold">进阶信号：</span>
+                      {stage.nextStageSignal}
+                    </p>
+                  </div>
+
+                  {!isMobileViewport && !isControlStripCollapsed && (
+                    <div className="pt-2 border-t border-[#F1F5F9] flex items-center justify-between gap-2 text-[11px]">
+                      <span className="text-[#64748B]">
+                        顶部目标展示框当前已{isObjectiveExpanded ? '展开' : '收起'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsObjectiveExpanded((prev) => !prev);
+                          setShowFloatingObjectiveGuide(false);
+                        }}
+                        className="font-medium text-[#2554C7] hover:text-[#1D429E] cursor-pointer whitespace-nowrap"
+                      >
+                        {isObjectiveExpanded ? '收起顶部目标框' : '展开顶部目标框'}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
           <div
             ref={chatStreamRef}
             data-arena-message-stream
@@ -3267,6 +4217,93 @@ export function TrainingArena({
               />
             ) : (
               <>
+                {slidingSummaryEnabled && (rollingSummary || isSummarizingMemory) && (
+                  <div className="rounded-xl border border-[#D6E4FF] bg-[#F5F8FF] px-3.5 py-2.5 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2 pr-24">
+                      <div className="flex items-center gap-2 min-w-0">
+                        {isSummarizingMemory ? (
+                          <Loader2 className="w-3.5 h-3.5 text-[#2554C7] animate-spin shrink-0" />
+                        ) : (
+                          <BookOpen className="w-3.5 h-3.5 text-[#2554C7] shrink-0" />
+                        )}
+                        <span className="font-semibold text-[#1D429E] truncate">
+                          {isSummarizingMemory
+                            ? '正在调用轻量模型压缩早期对话记忆…'
+                            : `滑动窗口记忆摘要 · 已压缩前 ${rollingSummary?.summarizedTurnCount ?? 0} 轮`}
+                        </span>
+                        {rollingSummary && !isSummarizingMemory && (
+                          <span className="hidden sm:inline text-[11px] text-[#526071]">
+                            保留最近 {SLIDING_RECENT_WINDOW_MESSAGES} 条原文以优化 Token
+                          </span>
+                        )}
+                      </div>
+                      {rollingSummary && (
+                        <button
+                          type="button"
+                          onClick={() => setIsMemorySummaryExpanded((v) => !v)}
+                          className="inline-flex items-center gap-1 text-[11px] font-medium text-[#2554C7] hover:text-[#1D429E] cursor-pointer shrink-0"
+                        >
+                          <span>{isMemorySummaryExpanded ? '收起摘要' : '查看记忆摘要'}</span>
+                          {isMemorySummaryExpanded ? (
+                            <ChevronUp className="w-3.5 h-3.5" />
+                          ) : (
+                            <ChevronDown className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      )}
+                    </div>
+
+                    {rollingSummary && isMemorySummaryExpanded && (
+                      <div className="mt-2.5 pt-2.5 border-t border-[#D6E4FF]/80 space-y-2 text-[12px] text-[#334155] leading-relaxed">
+                        <p>{rollingSummary.summaryText}</p>
+                        {rollingSummary.emotionalArc && (
+                          <div>
+                            <span className="font-semibold text-[#1D429E]">前期情绪走势：</span>
+                            <span>{rollingSummary.emotionalArc}</span>
+                          </div>
+                        )}
+                        {rollingSummary.keyFacts.length > 0 && (
+                          <div>
+                            <span className="font-semibold text-[#1D429E]">关键事实与约定：</span>
+                            <span>{rollingSummary.keyFacts.join('；')}</span>
+                          </div>
+                        )}
+                        {rollingSummary.openThreads.length > 0 && (
+                          <div>
+                            <span className="font-semibold text-[#1D429E]">可续未完话题：</span>
+                            <span>{rollingSummary.openThreads.join('；')}</span>
+                          </div>
+                        )}
+                        {rollingSummary.avoidNotes.length > 0 && (
+                          <div className="text-[#9A3412]">
+                            <span className="font-semibold">边界提醒：</span>
+                            <span>{rollingSummary.avoidNotes.join('；')}</span>
+                          </div>
+                        )}
+                        <div className="flex items-center justify-between pt-1 text-[11px] text-[#64748B]">
+                          <span>
+                            已归档 {rollingSummary.summarizedMessageCount} 条早期消息
+                            {rollingSummary.usedModel ? ` · 模型 ${rollingSummary.usedModel}` : ''}
+                          </span>
+                          {computeSlidingWindowPlan(messages, rollingSummary).canManualSummarize && (
+                            <button
+                              type="button"
+                              disabled={isSummarizingMemory}
+                              onClick={() =>
+                                void runSlidingWindowSummary(messages, deliverySessionRef.current, {
+                                  forceManual: true,
+                                })
+                              }
+                              className="text-[#2554C7] hover:text-[#1D429E] font-medium disabled:opacity-50 cursor-pointer"
+                            >
+                              立即增量更新
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
                 {(() => {
                   let runningTurn = 0;
                   return messages.map((msg) => {
@@ -3321,11 +4358,25 @@ export function TrainingArena({
                           observationText={msg.text}
                           moodLabel={msg.moodLabel}
                           timestamp={msg.timestamp}
+                          maleProfile={maleOfflineProfile}
+                          disabled={isBusy}
+                          isObservingEnv={isObservingEnv}
                           onAdvanceToInitiate={
                             offlineApproachPhase === 'observe'
                               ? () => setOfflineApproachPhase('initiate')
                               : undefined
                           }
+                          onObserveEnvironment={handleToggleEnvObserveDrawer}
+                          onFillOpener={(text) => {
+                            setInputText(text);
+                            window.requestAnimationFrame(() => composerInputRef.current?.focus());
+                          }}
+                          onSendOpener={(text) => {
+                            void handleSendMessage({
+                              overrideText: text,
+                              offlinePhase: 'initiate',
+                            });
+                          }}
                         />
                       );
                     }
@@ -3610,6 +4661,34 @@ export function TrainingArena({
             />
           )}
 
+          {/* Stage 00 Exclusive: Dynamic Environment Observation (3 External Hooks) */}
+          {isOfflineApproachStage && isEnvObserveOpen && (
+            <OfflineEnvironmentObserveDrawer
+              result={envObserveResult}
+              isLoading={isObservingEnv}
+              error={envObserveError}
+              disabled={isBusy}
+              onClose={() => setIsEnvObserveOpen(false)}
+              onRefresh={() => void fetchEnvironmentObservation({ forceRefresh: true })}
+              onSwitchToFastEngine={() => {
+                onSwitchToFastEngine();
+                setEnvObserveError(null);
+              }}
+              onFillInput={(text) => {
+                setInputText(text);
+                setIsEnvObserveOpen(false);
+                window.requestAnimationFrame(() => composerInputRef.current?.focus());
+              }}
+              onSendDirect={(text) => {
+                setIsEnvObserveOpen(false);
+                void handleSendMessage({
+                  overrideText: text,
+                  offlinePhase: offlineApproachPhase === 'observe' ? 'initiate' : offlineApproachPhase,
+                });
+              }}
+            />
+          )}
+
           {/* Stage 00 Exclusive: Awkwardness Rescue Logic Branch Drawer */}
           {isOfflineApproachStage && isAwkwardRescueOpen && (
             <AwkwardRescueDrawer
@@ -3630,7 +4709,7 @@ export function TrainingArena({
 
           {/* Optional Assist Drawer (goutoujunshi 实战话术编排器) */}
           {assistResult && (
-            <div className="px-3.5 py-3 md:px-5 md:py-3.5 bg-[#F8FAFF] border-t border-[#DBEAFE] space-y-2.5 shrink-0 max-h-[42%] overflow-y-auto">
+            <div className="absolute inset-x-0 bottom-0 z-20 px-3.5 py-3 md:px-5 md:py-3.5 bg-[#F8FAFF] border-t border-[#DBEAFE] shadow-[0_-10px_28px_rgba(15,23,42,0.1)] space-y-2.5 max-h-[78%] overflow-y-auto">
               <div className="flex items-center justify-between gap-2">
                 <div className="text-xs font-medium text-[#1D429E]">
                   军师本轮主策略：{assistResult.primaryStrategy}
@@ -3664,6 +4743,7 @@ export function TrainingArena({
               </div>
             </div>
           )}
+          </div>
 
           {chatError && (
             <div className="px-3.5 py-2.5 md:px-5 bg-[#FEF2F2] border-t border-[#FECACA] text-xs text-[#991B1B] flex flex-wrap items-center justify-between gap-2 shrink-0">
@@ -3681,7 +4761,8 @@ export function TrainingArena({
             </div>
           )}
 
-          {/* Desktop Tone Style Selector Strip */}
+          {/* Desktop Tone Style Selector Strip (Stages 01-05 texting only) */}
+          {!isOfflineApproachStage && (
           <div data-arena-tone-strip className="hidden md:flex px-4 py-2 bg-[#FAFBFD] border-t border-[#E4E7EC] flex-wrap items-center justify-between gap-2 shrink-0">
             <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
               <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#526071] whitespace-nowrap shrink-0 mr-0.5">
@@ -3714,6 +4795,7 @@ export function TrainingArena({
               {activeToneOption.shortDesc}
             </span>
           </div>
+          )}
 
           {/* Optional Sticker Picker Popover */}
           {isStickerPickerOpen && (
@@ -3727,7 +4809,11 @@ export function TrainingArena({
           )}
 
           {/* Composer Footer (Single compact bar on mobile, full toolbar on desktop) */}
-          <div data-arena-composer-footer className="px-2.5 py-2 md:p-4 bg-white border-t border-[#E4E7EC] space-y-2 md:space-y-2.5 shrink-0">
+          <div
+            ref={composerFooterRef}
+            data-arena-composer-footer
+            className="px-2.5 py-2 md:p-4 bg-white border-t border-[#E4E7EC] space-y-2 md:space-y-2.5 shrink-0"
+          >
             {/* Active Quote-Reply Preview Strip */}
             {replyTarget && (
               <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-[#F1F5F9] border-l-2 border-[#2554C7] text-xs">
@@ -3767,20 +4853,48 @@ export function TrainingArena({
               </div>
             )}
 
-            <div data-arena-composer-toolbar className="hidden md:flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2">
+            {/* Single-Row Desktop Composer Toolbar (Never wraps onto 2 rows, keeps input + chat spacious) */}
+            <div
+              data-arena-composer-toolbar
+              ref={slidingSummaryPopoverRef}
+              className="relative hidden md:flex items-center justify-between gap-2"
+            >
+              <div className="flex items-center gap-1.5 min-w-0 overflow-x-auto no-scrollbar">
+                {isOfflineApproachStage && (
+                  <button
+                    type="button"
+                    data-stage0-env-btn="desktop"
+                    onClick={handleToggleEnvObserveDrawer}
+                    disabled={isBusy}
+                    aria-expanded={isEnvObserveOpen}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 ${
+                      isEnvObserveOpen
+                        ? 'bg-[#047857] border-[#047857] text-white'
+                        : 'bg-[#F0FDF7] border-[#A7F3D0] text-[#047857] hover:bg-[#DCFCE7] hover:border-[#059669]'
+                    }`}
+                    title="环顾当前漫展/线下活动场景，动态生成 3 个外部环境话题引子"
+                  >
+                    {isObservingEnv ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <ScanEye className="w-3.5 h-3.5" />
+                    )}
+                    <span>观察环境</span>
+                  </button>
+                )}
+
                 {drillStarted && userTurnCount === 0 && !isGeneratingScenario && (
                   <button
                     type="button"
                     onClick={handleToggleIcebreakerDrawer}
                     disabled={isBusy}
                     aria-expanded={isIcebreakerOpen}
-                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50 ${
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 ${
                       isIcebreakerOpen
                         ? 'bg-[#2554C7] border-[#2554C7] text-white'
                         : 'bg-[#F8FAFF] border-[#C7D8F8] text-[#1D429E] hover:bg-[#EEF3FC] hover:border-[#2554C7]'
                     }`}
-                    title={isIcebreakerOpen ? '收起智能破冰语抽屉' : '展开 3 条个性化游戏破冰语'}
+                    title={isIcebreakerOpen ? '收起智能破冰语抽屉' : '展开 3 条个性化破冰建议'}
                   >
                     {isLoadingIcebreakers ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -3788,9 +4902,9 @@ export function TrainingArena({
                       <Gamepad2 className="w-3.5 h-3.5" />
                     )}
                     <span>
-                      {isOfflineApproachStage ? '现场开场白' : '破冰语'}
+                      {isOfflineApproachStage ? '开场白' : '破冰语'}
                       {icebreakerSuggestions.length > 0 && (
-                        <span className={`ml-1 font-mono-num text-[11px] ${isIcebreakerOpen ? 'text-white/85' : 'text-[#2554C7]'}`}>
+                        <span className={`ml-0.5 font-mono-num text-[11px] ${isIcebreakerOpen ? 'text-white/85' : 'text-[#2554C7]'}`}>
                           ({icebreakerSuggestions.length})
                         </span>
                       )}
@@ -3802,45 +4916,19 @@ export function TrainingArena({
                   type="button"
                   onClick={() => {
                     setIsIcebreakerOpen(false);
+                    setIsEnvObserveOpen(false);
+                    setIsAwkwardRescueOpen(false);
                     void handleRequestAssist();
                   }}
                   disabled={isAssisting || isBusy}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#1D429E] bg-[#EEF3FC] hover:bg-[#E0EAFA] disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[#1D429E] bg-[#EEF3FC] hover:bg-[#E0EAFA] disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   {isAssisting ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
                   ) : (
                     <Lightbulb className="w-3.5 h-3.5" />
                   )}
-                  军师代拟灵感
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => void handleTriggerRandomEvent()}
-                  disabled={isBusy}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#C2410C] bg-[#FFF5EB] hover:bg-[#FFEDD5] border border-[#FED7AA] disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
-                  title="立即向当前聊天注入一张随机突发事件考验卡"
-                >
-                  {isTriggeringTwist ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Zap className="w-3.5 h-3.5" />
-                  )}
-                  抽突发事件卡
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setAutoTwistEnabled((v) => !v)}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap cursor-pointer ${
-                    autoTwistEnabled
-                      ? 'bg-[#F8FAFC] border-[#CBD5E1] text-[#1E293B]'
-                      : 'bg-white border-[#E4E7EC] text-[#64748B]'
-                  }`}
-                  title="开启后会在对话第 3、6 轮自动触发随机突发状况"
-                >
-                  自动突发：{autoTwistEnabled ? '开' : '关'}
+                  <span>军师灵感</span>
                 </button>
 
                 {isOfflineApproachStage ? (
@@ -3848,10 +4936,11 @@ export function TrainingArena({
                     type="button"
                     onClick={() => {
                       setIsIcebreakerOpen(false);
+                      setIsEnvObserveOpen(false);
                       setIsAwkwardRescueOpen((v) => !v);
                     }}
                     aria-expanded={isAwkwardRescueOpen}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap cursor-pointer ${
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                       isAwkwardRescueOpen
                         ? 'bg-[#B45309] border-[#B45309] text-white'
                         : 'bg-[#FFFBF5] border-[#F3DFC1] text-[#92400E] hover:bg-[#FFF3E0] hover:border-[#B45309]'
@@ -3859,13 +4948,13 @@ export function TrainingArena({
                     title="遇到冷场、加微信犹豫或被婉拒时，一键展开现场肢体配合与解围分支"
                   >
                     <LifeBuoy className="w-3.5 h-3.5" />
-                    尴尬救急
+                    <span>尴尬救急</span>
                   </button>
                 ) : (
                   <button
                     type="button"
                     onClick={() => setRealisticPacingEnabled((v) => !v)}
-                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap cursor-pointer ${
+                    className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                       realisticPacingEnabled
                         ? 'bg-[#EEF3FC] border-[#C7D8F8] text-[#1D429E]'
                         : 'bg-white border-[#E4E7EC] text-[#64748B]'
@@ -3873,29 +4962,150 @@ export function TrainingArena({
                     title="开启后模拟分段气泡连发、撤回重发、已读状态与偶尔忙完再回节奏"
                   >
                     <Clock className="w-3.5 h-3.5" />
-                    真实节奏：{realisticPacingEnabled ? '开' : '关'}
+                    <span>节奏:{realisticPacingEnabled ? '开' : '关'}</span>
                   </button>
                 )}
 
                 <button
                   type="button"
+                  onClick={() => void handleTriggerRandomEvent()}
+                  disabled={isBusy}
+                  className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-[#C2410C] bg-[#FFF5EB] hover:bg-[#FFEDD5] border border-[#FED7AA] disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  title="立即向当前聊天注入一张随机突发事件考验卡"
+                >
+                  {isTriggeringTwist ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Zap className="w-3.5 h-3.5" />
+                  )}
+                  <span>突发卡</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setAutoTwistEnabled((v) => !v)}
+                  className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    autoTwistEnabled
+                      ? 'bg-[#F8FAFC] border-[#CBD5E1] text-[#1E293B]'
+                      : 'bg-white border-[#E4E7EC] text-[#64748B]'
+                  }`}
+                  title="开启后会在对话第 3、6 轮自动触发随机突发状况"
+                >
+                  自动突发:{autoTwistEnabled ? '开' : '关'}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShowSlidingSummaryPopover((v) => !v)}
+                  aria-expanded={showSlidingSummaryPopover}
+                  className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    slidingSummaryEnabled
+                      ? 'bg-[#EEF3FC] border-[#C7D8F8] text-[#1D429E]'
+                      : 'bg-white border-[#E4E7EC] text-[#64748B] hover:border-[#CBD5E1]'
+                  }`}
+                  title="点击开关「滑动窗口式记忆摘要」并查看机制说明"
+                >
+                  <BookOpen className="w-3.5 h-3.5" />
+                  <span>记忆摘要:{slidingSummaryEnabled ? '开' : '关'}</span>
+                </button>
+
+                <button
+                  type="button"
                   onClick={handleResetDrill}
                   disabled={isBusy}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#526071] hover:text-[#111827] hover:bg-[#F1F5F9] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                  className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-[#526071] hover:text-[#111827] hover:bg-[#F1F5F9] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  title="重置本轮对话"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
-                  重置本轮
+                  <span>重置</span>
                 </button>
               </div>
 
-              <div className="flex items-center gap-2">
+              {showSlidingSummaryPopover && (
+                <div
+                  role="dialog"
+                  aria-label="滑动窗口式记忆摘要设置与说明"
+                  className="absolute left-0 bottom-full mb-2 w-80 sm:w-96 bg-white border border-[#E4E7EC] rounded-xl shadow-xl p-3.5 z-40 space-y-2.5 text-left"
+                >
+                  <div className="flex items-start justify-between gap-2.5">
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-[#111827] flex items-center gap-1.5">
+                        <BookOpen className="w-3.5 h-3.5 text-[#2554C7] shrink-0" />
+                        <span>滑动窗口式记忆摘要</span>
+                      </div>
+                      <div className="mt-0.5 text-[11px] text-[#64748B]">
+                        由你自主决定是否启用长对话记忆压缩
+                      </div>
+                    </div>
+                    {onToggleSlidingSummary && (
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={slidingSummaryEnabled}
+                        onClick={onToggleSlidingSummary}
+                        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                          slidingSummaryEnabled ? 'bg-[#2554C7]' : 'bg-[#CBD5E1]'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-4 w-4 rounded-full bg-white shadow-xs transition-transform ${
+                            slidingSummaryEnabled ? 'translate-x-4.5' : 'translate-x-0.5'
+                          }`}
+                        />
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="rounded-lg bg-[#F8FAFC] border border-[#E4E7EC] p-2.5 space-y-1.5 text-[11px] leading-relaxed text-[#475569]">
+                    <p>
+                      <strong className="text-[#111827]">机制说明：</strong>
+                      单次演练达到 <strong className="text-[#1D429E]">{SLIDING_SUMMARY_TRIGGER_TURNS} 轮</strong>（或 24 条消息）后，后台自动调用轻量模型将早期对话提炼为关键事实、情绪走势与未完话题，后续仅携带「早期摘要 + 最近 {SLIDING_RECENT_WINDOW_MESSAGES} 条原文」。
+                    </p>
+                    <p>
+                      <strong className="text-[#15803D]">开启时：</strong>
+                      显著节省长对话 Token 消耗，避免聊久了忘掉开场设定或重复提问。
+                    </p>
+                    <p>
+                      <strong className="text-[#64748B]">关闭时：</strong>
+                      始终发送常规原始聊天记录，不额外调用摘要模型（适合短对话或偏好完整原文上下文时使用）。
+                    </p>
+                  </div>
+
+                  <div className="flex items-center justify-between text-[11px] text-[#64748B] pt-0.5">
+                    <span>
+                      当前第 <strong className="font-mono-num text-[#111827]">{userTurnCount}</strong> 轮
+                      {slidingSummaryEnabled && rollingSummary
+                        ? ` · 已压缩前 ${rollingSummary.summarizedTurnCount} 轮`
+                        : ''}
+                    </span>
+                    {slidingSummaryEnabled &&
+                      computeSlidingWindowPlan(messages, rollingSummary).canManualSummarize && (
+                        <button
+                          type="button"
+                          disabled={isSummarizingMemory}
+                          onClick={() => {
+                            void runSlidingWindowSummary(messages, deliverySessionRef.current, {
+                              forceManual: true,
+                            });
+                            setShowSlidingSummaryPopover(false);
+                          }}
+                          className="text-[#2554C7] hover:text-[#1D429E] font-medium disabled:opacity-50 cursor-pointer"
+                        >
+                          {isSummarizingMemory ? '压缩中…' : '立即压缩早期记忆'}
+                        </button>
+                      )}
+                  </div>
+                </div>
+              )}
+
+              <div className="flex items-center gap-1.5 shrink-0">
                 {debriefModal && !showDebriefModal && (
                   <button
                     type="button"
                     onClick={() => setShowDebriefModal(true)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#1D429E] bg-[#EEF3FC] hover:bg-[#E0EAFA] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[#1D429E] bg-[#EEF3FC] hover:bg-[#E0EAFA] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
                   >
-                    查看深度复盘
+                    查看复盘
                   </button>
                 )}
                 <button
@@ -3903,7 +5113,7 @@ export function TrainingArena({
                   onClick={() => void handleGenerateDebrief({ triggerReason: 'manual' })}
                   disabled={userTurnCount < 1 || isDebriefing || isBusy}
                   title={`每满 ${ROUND_TARGET_TURNS} 轮将自动弹出深度复盘，也可随时手动结束并生成`}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#344054] border border-[#D0D5DD] hover:border-[#2554C7] hover:text-[#2554C7] hover:bg-[#F8FAFF] disabled:opacity-45 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[#344054] border border-[#D0D5DD] hover:border-[#2554C7] hover:text-[#2554C7] hover:bg-[#F8FAFF] disabled:opacity-45 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
                 >
                   {isDebriefing ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -3911,7 +5121,7 @@ export function TrainingArena({
                     <FileCheck2 className="w-3.5 h-3.5" />
                   )}
                   <span>
-                    完成本轮 · 深度复盘
+                    深度复盘
                     <span className="ml-1 font-mono-num text-[11px] text-[#64748B]">
                       ({Math.min(userTurnCount, ROUND_TARGET_TURNS)}/{ROUND_TARGET_TURNS})
                     </span>
@@ -3920,8 +5130,34 @@ export function TrainingArena({
               </div>
             </div>
 
-            <div className="flex items-end gap-1.5 md:gap-2">
-              {/* Mobile-only compact inline quick-tool buttons (replaces the bulky 5-button strip) */}
+            {/* Mobile-only Clean Action Rail (Row 1: labeled tools above input so textarea gets full width) */}
+            <div
+              data-arena-mobile-action-rail
+              className="flex md:hidden items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5"
+            >
+              {isOfflineApproachStage && (
+                <button
+                  type="button"
+                  data-arena-mobile-aux-btn
+                  data-stage0-env-btn="mobile"
+                  onClick={handleToggleEnvObserveDrawer}
+                  disabled={isBusy}
+                  aria-expanded={isEnvObserveOpen}
+                  className={`inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 transition-colors ${
+                    isEnvObserveOpen
+                      ? 'bg-[#047857] border-[#047857] text-white'
+                      : 'bg-[#F0FDF7] border-[#A7F3D0] text-[#047857] active:bg-[#DCFCE7]'
+                  }`}
+                >
+                  {isObservingEnv ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                  ) : (
+                    <ScanEye className="w-3.5 h-3.5 shrink-0" />
+                  )}
+                  <span>观察环境</span>
+                </button>
+              )}
+
               {drillStarted && userTurnCount === 0 && !isGeneratingScenario && (
                 <button
                   type="button"
@@ -3929,84 +5165,125 @@ export function TrainingArena({
                   onClick={handleToggleIcebreakerDrawer}
                   disabled={isBusy}
                   aria-expanded={isIcebreakerOpen}
-                  className={`md:hidden relative inline-flex items-center justify-center w-10 h-11 rounded-xl border shrink-0 cursor-pointer disabled:opacity-50 ${
+                  className={`inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 transition-colors ${
                     isIcebreakerOpen
                       ? 'bg-[#2554C7] border-[#2554C7] text-white'
                       : 'bg-[#F8FAFF] border-[#C7D8F8] text-[#1D429E] active:bg-[#EEF3FC]'
                   }`}
-                  aria-label={isIcebreakerOpen ? '收起智能破冰语' : '打开智能破冰语'}
-                  title="智能破冰语"
                 >
                   {isLoadingIcebreakers ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                   ) : (
-                    <Gamepad2 className="w-4 h-4" />
+                    <Gamepad2 className="w-3.5 h-3.5 shrink-0" />
                   )}
-                  {!isIcebreakerOpen && icebreakerSuggestions.length > 0 && (
-                    <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[#2554C7]" />
-                  )}
+                  <span>
+                    {isOfflineApproachStage ? '开场白' : '破冰语'}
+                    {icebreakerSuggestions.length > 0 ? ` (${icebreakerSuggestions.length})` : ''}
+                  </span>
                 </button>
               )}
-              <button
-                type="button"
-                data-arena-mobile-aux-btn
-                onClick={() => {
-                  setIsIcebreakerOpen(false);
-                  void handleRequestAssist();
-                }}
-                disabled={isAssisting || isBusy}
-                className="md:hidden inline-flex items-center justify-center w-10 h-11 rounded-xl bg-[#EEF3FC] text-[#1D429E] active:bg-[#DCE7FA] disabled:opacity-50 shrink-0 cursor-pointer"
-                aria-label="军师代拟灵感"
-                title="军师代拟灵感"
-              >
-                {isAssisting ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <Lightbulb className="w-4 h-4" />
-                )}
-              </button>
-              <button
-                type="button"
-                data-arena-mobile-aux-btn
-                onClick={() => setShowMobileToolsSheet(true)}
-                className={`md:hidden relative inline-flex items-center justify-center w-10 h-11 rounded-xl border shrink-0 cursor-pointer ${
-                  toneStyle !== 'default' || activeTwist
-                    ? 'bg-[#EEF3FC] border-[#2554C7] text-[#1D429E]'
-                    : 'bg-[#F8FAFC] border-[#E4E7EC] text-[#475569] active:bg-[#EEF2F6]'
-                }`}
-                aria-label="打开演练工具箱（突发、复盘、语调、导出）"
-                title="演练工具箱"
-              >
-                <SlidersHorizontal className="w-4 h-4" />
-              </button>
 
-              {/* Stage 00: Mobile Awkward Rescue button; Stages 01-05: WeChat Sticker & Voice Note buttons */}
               {isOfflineApproachStage ? (
                 <button
                   type="button"
+                  data-arena-mobile-aux-btn
                   onClick={() => {
                     setIsIcebreakerOpen(false);
+                    setIsEnvObserveOpen(false);
                     setIsAwkwardRescueOpen((v) => !v);
                   }}
                   disabled={isBusy}
                   aria-expanded={isAwkwardRescueOpen}
-                  className={`md:hidden inline-flex items-center justify-center w-10 h-11 rounded-xl border shrink-0 transition-colors cursor-pointer disabled:opacity-50 ${
+                  className={`inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 transition-colors ${
                     isAwkwardRescueOpen
                       ? 'bg-[#B45309] border-[#B45309] text-white'
                       : 'bg-[#FFFBF5] border-[#F3DFC1] text-[#92400E] active:bg-[#FFF3E0]'
                   }`}
-                  aria-label="打开尴尬救急应对分支"
-                  title="尴尬救急"
                 >
-                  <LifeBuoy className="w-4 h-4" />
+                  <LifeBuoy className="w-3.5 h-3.5 shrink-0" />
+                  <span>尴尬救急</span>
                 </button>
               ) : (
                 <>
                   <button
                     type="button"
+                    data-arena-mobile-aux-btn
                     onClick={() => setIsStickerPickerOpen((v) => !v)}
                     disabled={isBusy}
-                    className={`inline-flex items-center justify-center w-10 h-11 md:w-10 md:h-[44px] rounded-xl md:rounded-lg border shrink-0 transition-colors cursor-pointer disabled:opacity-50 ${
+                    className={`inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 transition-colors ${
+                      isStickerPickerOpen
+                        ? 'bg-[#2554C7] border-[#2554C7] text-white'
+                        : 'bg-[#F8FAFC] border-[#E4E7EC] text-[#475569] active:bg-[#EEF2F6]'
+                    }`}
+                  >
+                    <Smile className="w-3.5 h-3.5 shrink-0" />
+                    <span>表情</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-arena-mobile-aux-btn
+                    onClick={() => {
+                      setIsVoiceComposerMode((v) => !v);
+                      setIsStickerPickerOpen(false);
+                      window.requestAnimationFrame(() => composerInputRef.current?.focus());
+                    }}
+                    disabled={isBusy}
+                    className={`inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 transition-colors ${
+                      isVoiceComposerMode
+                        ? 'bg-[#2554C7] border-[#2554C7] text-white'
+                        : 'bg-[#F8FAFC] border-[#E4E7EC] text-[#475569] active:bg-[#EEF2F6]'
+                    }`}
+                  >
+                    <Mic className="w-3.5 h-3.5 shrink-0" />
+                    <span>语音</span>
+                  </button>
+                </>
+              )}
+
+              <button
+                type="button"
+                data-arena-mobile-aux-btn
+                onClick={() => {
+                  setIsIcebreakerOpen(false);
+                  setIsEnvObserveOpen(false);
+                  setIsAwkwardRescueOpen(false);
+                  void handleRequestAssist();
+                }}
+                disabled={isAssisting || isBusy}
+                className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg bg-[#EEF3FC] border border-[#DBEAFE] text-xs font-medium text-[#1D429E] active:bg-[#DCE7FA] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+              >
+                {isAssisting ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                ) : (
+                  <Lightbulb className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span>军师灵感</span>
+              </button>
+
+              <button
+                type="button"
+                data-arena-mobile-aux-btn
+                onClick={() => setShowMobileToolsSheet(true)}
+                className={`inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                  toneStyle !== 'default' || activeTwist
+                    ? 'bg-[#EEF3FC] border-[#2554C7] text-[#1D429E]'
+                    : 'bg-[#F8FAFC] border-[#E4E7EC] text-[#475569] active:bg-[#EEF2F6]'
+                }`}
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+                <span>工具箱</span>
+              </button>
+            </div>
+
+            {/* Row 2: Full-width Input + Primary Send CTA (Desktop retains inline Sticker/Voice on Stages 01-05) */}
+            <div className="flex items-end gap-2">
+              {!isOfflineApproachStage && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setIsStickerPickerOpen((v) => !v)}
+                    disabled={isBusy}
+                    className={`hidden md:inline-flex items-center justify-center w-10 h-[44px] rounded-lg border shrink-0 transition-colors cursor-pointer disabled:opacity-50 ${
                       isStickerPickerOpen
                         ? 'bg-[#2554C7] border-[#2554C7] text-white'
                         : 'bg-[#F8FAFC] border-[#E4E7EC] text-[#475569] hover:text-[#1D429E] hover:border-[#C7D8F8] hover:bg-[#EEF3FC]'
@@ -4025,7 +5302,7 @@ export function TrainingArena({
                       window.requestAnimationFrame(() => composerInputRef.current?.focus());
                     }}
                     disabled={isBusy}
-                    className={`inline-flex items-center justify-center w-10 h-11 md:w-10 md:h-[44px] rounded-xl md:rounded-lg border shrink-0 transition-colors cursor-pointer disabled:opacity-50 ${
+                    className={`hidden md:inline-flex items-center justify-center w-10 h-[44px] rounded-lg border shrink-0 transition-colors cursor-pointer disabled:opacity-50 ${
                       isVoiceComposerMode
                         ? 'bg-[#2554C7] border-[#2554C7] text-white'
                         : 'bg-[#F8FAFC] border-[#E4E7EC] text-[#475569] hover:text-[#1D429E] hover:border-[#C7D8F8] hover:bg-[#EEF3FC]'
@@ -4043,45 +5320,42 @@ export function TrainingArena({
                 rows={1}
                 value={inputText}
                 onChange={(e) => setInputText(e.target.value)}
+                onFocus={handleComposerFocus}
+                onBlur={handleComposerBlur}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && !e.shiftKey) {
                     e.preventDefault();
                     void handleSendMessage();
                   }
                 }}
-                placeholder={
-                  isOfflineApproachStage
-                    ? activeTwist
-                      ? `面对现场突发「${activeTwist.title}」，你准备怎么自然应对...`
-                      : `输入你在现场准备对 ${persona.name} 自然说出的话（留意上方肢体信号与距离感）...`
-                    : isVoiceComposerMode
-                      ? `输入要发给 ${persona.name} 的模拟语音内容...`
-                      : busyPauseState
-                        ? `${persona.name} 暂时在忙，可静候或输入追发测试反应...`
-                        : replyTarget
-                          ? `针对「${replyTarget.textPreview}」回复 ${persona.name}...`
-                          : activeTwist
-                            ? `应对「${activeTwist.title}」，回复 ${persona.name}...`
-                            : `回复 ${persona.name}...`
-                }
-                className="flex-1 min-h-[44px] max-h-[96px] md:min-h-[56px] md:max-h-[108px] px-3 py-2.5 text-[15px] md:text-sm bg-[#F7F8FA] border border-[#E4E7EC] rounded-xl md:rounded-lg text-[#111827] placeholder:text-[#94A3B8] focus:outline-none focus:border-[#2554C7] focus:bg-white resize-none leading-snug"
+                enterKeyHint="send"
+                placeholder={dynamicComposerPlaceholder}
+                className={`flex-1 min-w-0 min-h-[56px] max-h-[144px] md:min-h-[52px] md:max-h-[136px] px-3.5 py-2 text-[16px] md:text-sm bg-[#F7F8FA] border border-[#E4E7EC] rounded-xl md:rounded-lg text-[#111827] placeholder:text-[#94A3B8] focus:outline-none focus:border-[#2554C7] focus:bg-white resize-none leading-[1.38] transition-colors ${
+                  isTextareaScrollable ? 'overflow-y-auto' : 'overflow-y-hidden'
+                }`}
               />
               <button
                 type="button"
+                onMouseDown={(e) => {
+                  // Prevent blur-induced mobile keyboard flicker before send click fires
+                  if (isMobileViewport && inputText.trim()) {
+                    e.preventDefault();
+                  }
+                }}
                 onClick={() => void handleSendMessage()}
                 disabled={isBusy || !inputText.trim()}
-                className="inline-flex items-center justify-center gap-1 md:gap-1.5 px-3.5 md:px-5 min-w-[60px] md:min-w-[72px] h-11 md:min-h-[44px] text-sm font-medium text-white bg-[#2554C7] hover:bg-[#1E44A5] active:bg-[#193A8E] disabled:bg-[#94A3B8] rounded-xl md:rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:cursor-not-allowed"
+                className="inline-flex items-center justify-center gap-1.5 px-4 md:px-5 min-w-[72px] md:min-w-[82px] h-11 md:h-[44px] text-sm font-medium text-white bg-[#2554C7] hover:bg-[#1E44A5] active:bg-[#193A8E] disabled:bg-[#94A3B8] rounded-xl md:rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:cursor-not-allowed"
               >
                 {!isOfflineApproachStage && isVoiceComposerMode ? (
                   <Mic className="w-4 h-4" />
                 ) : (
                   <Send className="w-4 h-4" />
                 )}
-                <span className="hidden sm:inline">
+                <span>
                   {isOfflineApproachStage
                     ? '说出'
                     : isVoiceComposerMode
-                      ? '发语音'
+                      ? '语音'
                       : '发送'}
                 </span>
               </button>
@@ -4851,6 +6125,35 @@ export function TrainingArena({
                     );
                   })}
                 </div>
+                <div className="rounded-lg bg-[#F8FAFC] border border-[#EEF2F6] px-3 py-2 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1 text-xs font-medium text-[#344054]">
+                      <Target className="w-3.5 h-3.5 text-[#2554C7]" />
+                      本阶段目标
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setIsObjectiveExpanded((prev) => !prev)}
+                      aria-expanded={isObjectiveExpanded}
+                      className="inline-flex items-center gap-0.5 text-[11px] font-medium text-[#2554C7] cursor-pointer"
+                    >
+                      <span>{isObjectiveExpanded ? '收起' : '展开'}</span>
+                      {isObjectiveExpanded ? (
+                        <ChevronUp className="w-3.5 h-3.5" />
+                      ) : (
+                        <ChevronDown className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                  </div>
+                  {isObjectiveExpanded && (
+                    <div className="space-y-1 text-xs text-[#526071] leading-relaxed">
+                      <p>{stage.objective}</p>
+                      <p className="text-[11px] text-[#64748B]">
+                        核心要求：{stage.goutoujunshiFocus}
+                      </p>
+                    </div>
+                  )}
+                </div>
               </div>
 
               {/* Stage-Specific Scenario Scripts */}
@@ -4920,6 +6223,16 @@ export function TrainingArena({
           </div>
         </div>
       )}
+
+      {/* Stage 00 First-Time Highlighted Onboarding Coachmark Layer */}
+      <Stage0EnvOnboardingOverlay
+        isOpen={isOfflineApproachStage && showStage0Onboarding && !isFocusMode}
+        venueLabel={activeScript?.location || '漫展 / 线下活动'}
+        personaName={persona.name}
+        userGender={userProfile.gender}
+        onTryNow={handleTryStage0EnvOnboarding}
+        onDismiss={handleDismissStage0Onboarding}
+      />
 
       {/* Mobile Bottom Sheet 2: Tone Style, Exports & Drill Controls */}
       {showMobileToolsSheet && (
@@ -5111,6 +6424,44 @@ export function TrainingArena({
                     />
                   </span>
                 </button>
+
+                {onToggleSlidingSummary && (
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={slidingSummaryEnabled}
+                    onClick={onToggleSlidingSummary}
+                    className={`col-span-2 px-3.5 py-2.5 rounded-xl border text-left flex items-start justify-between gap-2.5 cursor-pointer ${
+                      slidingSummaryEnabled
+                        ? 'bg-[#EEF3FC] border-[#2554C7] text-[#1D429E]'
+                        : 'bg-white border-[#E4E7EC] text-[#526071]'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold inline-flex items-center gap-1.5">
+                        <BookOpen className="w-4 h-4 shrink-0" />
+                        <span>滑动窗口记忆摘要（{slidingSummaryEnabled ? '已开启' : '已关闭'}）</span>
+                      </div>
+                      <p className="mt-1 text-[11px] leading-relaxed opacity-85">
+                        {slidingSummaryEnabled
+                          ? `单次超 ${SLIDING_SUMMARY_TRIGGER_TURNS} 轮后自动用轻量模型浓缩早期记忆，仅传「摘要 + 最近 ${SLIDING_RECENT_WINDOW_MESSAGES} 条原文」，省 Token 防遗忘。`
+                          : '当前已关闭：始终使用常规原始记录，不额外调用摘要模型（适合短对话或需要纯原文上下文时）。'}
+                      </p>
+                    </div>
+                    <span
+                      aria-hidden="true"
+                      className={`mt-0.5 relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                        slidingSummaryEnabled ? 'bg-[#2554C7]' : 'bg-[#CBD5E1]'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-4 w-4 rounded-full bg-white shadow-xs transition-transform ${
+                          slidingSummaryEnabled ? 'translate-x-4.5' : 'translate-x-0.5'
+                        }`}
+                      />
+                    </span>
+                  </button>
+                )}
               </div>
 
               {/* Export & Session Actions */}

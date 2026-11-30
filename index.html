@@ -28,9 +28,110 @@
       href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap"
       rel="stylesheet"
     />
+    <style id="tongpin-prerender-shell-style">
+      .tp-shell {
+        min-height: 100vh;
+        display: flex;
+        flex-direction: column;
+        background: #f7f8fa;
+        color: #111827;
+        font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB',
+          'Microsoft YaHei', sans-serif;
+      }
+      .tp-shell-header {
+        height: 56px;
+        background: #ffffff;
+        border-bottom: 1px solid #e4e7ec;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 0 20px;
+      }
+      .tp-shell-brand {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        font-weight: 700;
+        font-size: 15px;
+      }
+      .tp-shell-logo {
+        width: 28px;
+        height: 28px;
+        border-radius: 8px;
+        background: #2554c7;
+        color: #ffffff;
+        display: grid;
+        place-items: center;
+        font-size: 13px;
+        font-weight: 700;
+      }
+      .tp-shell-status {
+        font-size: 12px;
+        color: #64748b;
+      }
+      .tp-shell-body {
+        max-width: 1280px;
+        width: 100%;
+        margin: 20px auto;
+        padding: 0 16px;
+        display: grid;
+        grid-template-columns: 1fr;
+        gap: 16px;
+      }
+      @media (min-width: 1024px) {
+        .tp-shell-body {
+          grid-template-columns: minmax(0, 1.55fr) minmax(300px, 0.85fr);
+        }
+      }
+      .tp-shell-card {
+        background: #ffffff;
+        border: 1px solid #e4e7ec;
+        border-radius: 14px;
+        padding: 20px;
+      }
+      .tp-shimmer {
+        border-radius: 8px;
+        background: linear-gradient(90deg, #eef2f6 25%, #f8fafc 50%, #eef2f6 75%);
+        background-size: 200% 100%;
+        animation: tpShellPulse 1.4s ease-in-out infinite;
+      }
+      @keyframes tpShellPulse {
+        0% {
+          background-position: 200% 0;
+        }
+        100% {
+          background-position: -200% 0;
+        }
+      }
+    </style>
   </head>
   <body class="bg-[#F7F8FA] text-[#111827] antialiased selection:bg-[#2554C7]/15 selection:text-[#1D429E]">
-    <div id="root"></div>
+    <div id="root"><!-- TONGPIN_PRERENDER_SHELL_START -->
+      <div class="tp-shell" aria-busy="true" aria-label="同频演练室正在载入">
+        <header class="tp-shell-header">
+          <div class="tp-shell-brand">
+            <span class="tp-shell-logo">同</span>
+            <span>同频演练室</span>
+          </div>
+          <span class="tp-shell-status">正在载入演练环境...</span>
+        </header>
+        <main class="tp-shell-body">
+          <section class="tp-shell-card">
+            <div class="tp-shimmer" style="height: 20px; width: 38%; margin-bottom: 16px;"></div>
+            <div class="tp-shimmer" style="height: 68px; width: 78%; margin-bottom: 14px;"></div>
+            <div class="tp-shimmer" style="height: 52px; width: 62%; margin-left: auto; margin-bottom: 14px;"></div>
+            <div class="tp-shimmer" style="height: 76px; width: 84%; margin-bottom: 24px;"></div>
+            <div class="tp-shimmer" style="height: 46px; width: 100%;"></div>
+          </section>
+          <aside class="tp-shell-card">
+            <div class="tp-shimmer" style="height: 18px; width: 46%; margin-bottom: 14px;"></div>
+            <div class="tp-shimmer" style="height: 92px; width: 100%; margin-bottom: 12px;"></div>
+            <div class="tp-shimmer" style="height: 120px; width: 100%;"></div>
+          </aside>
+        </main>
+      </div>
+    <!-- TONGPIN_PRERENDER_SHELL_END --></div>
+    <!-- TONGPIN_OFFLINE_SEED_SLOT -->
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

@@ -68,6 +68,7 @@ import {
   pickNextAutoLearnPreset,
   upsertWebIntelItem,
 } from './utils/webIntelDedup';
+import { SLIDING_SUMMARY_ENABLED_STORAGE_KEY } from './utils/conversationWindow';
 
 const STORAGE_KEYS = CORE_PRIVACY_STORAGE_KEYS;
 
@@ -133,6 +134,14 @@ export default function App() {
       return localStorage.getItem(PRIVACY_MASK_STORAGE_KEY) === 'true';
     } catch {
       return false;
+    }
+  });
+  const [slidingSummaryEnabled, setSlidingSummaryEnabled] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(SLIDING_SUMMARY_ENABLED_STORAGE_KEY);
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
     }
   });
   const [diagnosis, setDiagnosis] = useState<ProfileDiagnosis | null>(() =>
@@ -403,6 +412,14 @@ export default function App() {
       // Ignore storage access errors
     }
   }, [privacyMaskEnabled]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(SLIDING_SUMMARY_ENABLED_STORAGE_KEY, String(slidingSummaryEnabled));
+    } catch {
+      // Ignore storage access errors
+    }
+  }, [slidingSummaryEnabled]);
 
   useEffect(() => {
     if (diagnosis) {
@@ -1273,6 +1290,8 @@ export default function App() {
             viewportMode={viewportMode}
             hiddenPresetCount={hiddenPresetsForCurrentGenderCount}
             privacyMaskEnabled={privacyMaskEnabled}
+            slidingSummaryEnabled={slidingSummaryEnabled}
+            onToggleSlidingSummary={() => setSlidingSummaryEnabled((v) => !v)}
             onSyncCustomHobbies={handleSyncCustomHobbies}
             onSwitchGender={handleSwitchGender}
             onSwitchToFastEngine={handleSwitchToFastEngine}
@@ -1411,6 +1430,8 @@ export default function App() {
             isRefreshing={isRefreshingEngineStatus}
             privacyMaskEnabled={privacyMaskEnabled}
             onTogglePrivacyMask={() => setPrivacyMaskEnabled((v) => !v)}
+            slidingSummaryEnabled={slidingSummaryEnabled}
+            onToggleSlidingSummary={() => setSlidingSummaryEnabled((v) => !v)}
             privacySummary={{
               hasCustomProfile: isUserProfileNonEmpty(userProfile),
               hasDiagnosis: Boolean(diagnosis),

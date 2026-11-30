@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#2554C7" />
+    <title>同频演练室 — 离线外壳回退</title>
+    <style>
+      :root {
+        color-scheme: light;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: flex;
+        flex-direction: column;
+        background: #f7f8fa;
+        color: #111827;
+        font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB',
+          'Microsoft YaHei', sans-serif;
+        -webkit-font-smoothing: antialiased;
+      }
+      .topbar {
+        height: 56px;
+        background: #ffffff;
+        border-bottom: 1px solid #e4e7ec;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 0 20px;
+      }
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        font-weight: 700;
+        font-size: 15px;
+        color: #111827;
+      }
+      .logo {
+        width: 28px;
+        height: 28px;
+        border-radius: 8px;
+        background: #2554c7;
+        color: #ffffff;
+        display: grid;
+        place-items: center;
+        font-size: 14px;
+        font-weight: 700;
+      }
+      .badge {
+        font-size: 12px;
+        font-weight: 600;
+        color: #9a3412;
+        background: #fff7ed;
+        border: 1px solid #fdba74;
+        padding: 4px 10px;
+        border-radius: 999px;
+      }
+      main {
+        flex: 1;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 24px 16px;
+      }
+      .card {
+        width: 100%;
+        max-width: 440px;
+        background: #ffffff;
+        border: 1px solid #e4e7ec;
+        border-radius: 16px;
+        padding: 24px;
+        box-shadow: 0 10px 30px rgba(15, 23, 42, 0.06);
+      }
+      h1 {
+        margin: 0 0 8px;
+        font-size: 19px;
+        line-height: 1.4;
+      }
+      p {
+        margin: 0 0 14px;
+        font-size: 13.5px;
+        line-height: 1.65;
+        color: #475569;
+      }
+      .tip-box {
+        background: #f8fafc;
+        border: 1px solid #e2e8f0;
+        border-radius: 10px;
+        padding: 12px 14px;
+        font-size: 12.5px;
+        line-height: 1.6;
+        color: #334155;
+        margin-bottom: 18px;
+      }
+      .actions {
+        display: flex;
+        gap: 10px;
+        flex-wrap: wrap;
+      }
+      button,
+      a.btn {
+        flex: 1;
+        min-width: 132px;
+        min-height: 44px;
+        border-radius: 10px;
+        font-size: 13.5px;
+        font-weight: 600;
+        cursor: pointer;
+        text-decoration: none;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        transition: background 0.15s ease, border-color 0.15s ease;
+      }
+      .btn-primary {
+        border: none;
+        background: #2554c7;
+        color: #ffffff;
+      }
+      .btn-primary:hover {
+        background: #1d429e;
+      }
+      .btn-secondary {
+        border: 1px solid #d0d5dd;
+        background: #ffffff;
+        color: #344054;
+      }
+      .btn-secondary:hover {
+        border-color: #2554c7;
+        color: #2554c7;
+      }
+      .status-line {
+        margin-top: 12px;
+        font-size: 12px;
+        color: #64748b;
+        min-height: 18px;
+      }
+    </style>
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <span class="logo">同</span>
+        <span>同频演练室</span>
+      </div>
+      <span class="badge" id="net-badge">网络离线</span>
+    </header>
+    <main>
+      <section class="card" aria-live="polite">
+        <h1>当前网络暂时不可达</h1>
+        <p>
+          您正在访问同频演练室的离线安全外壳。刚才的网络波动不会影响已保存在本设备的个人档案、自定义角色与历史复盘记录。
+        </p>
+        <div class="tip-box">
+          • 网络恢复后，页面将自动尝试重新连接进入完整演练室。<br />
+          • 若首次离线访问，待连网打开一次主页面后，离线缓存将自动就绪。
+        </div>
+        <div class="actions">
+          <button type="button" class="btn-primary" id="retry-btn">重新连接</button>
+          <a href="/" class="btn btn-secondary">返回首页外壳</a>
+        </div>
+        <div class="status-line" id="status-line">正在等待网络信号恢复...</div>
+      </section>
+    </main>
+    <script>
+      (function () {
+        var retryBtn = document.getElementById('retry-btn');
+        var statusLine = document.getElementById('status-line');
+        var netBadge = document.getElementById('net-badge');
+
+        function tryReconnect() {
+          if (statusLine) statusLine.textContent = '正在检测网络连通性...';
+          fetch('/', { method: 'GET', cache: 'no-store' })
+            .then(function (res) {
+              if (res && res.ok) {
+                window.location.replace('/');
+                return;
+              }
+              if (statusLine) statusLine.textContent = '服务暂未响应，请稍后再试。';
+            })
+            .catch(function () {
+              if (statusLine) statusLine.textContent = '当前仍处于离线状态，请检查网络或 Wi-Fi。';
+            });
+        }
+
+        if (retryBtn) {
+          retryBtn.addEventListener('click', tryReconnect);
+        }
+
+        window.addEventListener('online', function () {
+          if (netBadge) netBadge.textContent = '网络已恢复';
+          if (statusLine) statusLine.textContent = '检测到网络已恢复，正在为您重新载入同频演练室...';
+          setTimeout(tryReconnect, 350);
+        });
+      })();
+    </script>
+  </body>
+</html>

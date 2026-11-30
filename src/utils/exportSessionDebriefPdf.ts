@@ -1,6 +1,6 @@
 import { jsPDF } from 'jspdf';
 import { getGoalLabelForGender } from '../data/presets';
-import { buildPrivacySafeProfile } from './privacyGuard';
+import { buildPrivacySafeProfile, sanitizeTextForPrivacy } from './privacyGuard';
 import type {
   ChatMessage,
   CoachDimensionScores,
@@ -352,6 +352,8 @@ export async function exportSessionDebriefAsPdf({
     y += 56;
   };
 
+  const maybeMask = (value: string) => (anonymize ? sanitizeTextForPrivacy(value) : value);
+
   const drawWrappedText = (
     text: string,
     opts: {
@@ -365,7 +367,7 @@ export async function exportSessionDebriefAsPdf({
     const x = opts.x ?? MARGIN_X;
     const maxWidth = opts.maxWidth ?? CONTENT_WIDTH - (x - MARGIN_X);
     ctx.font = opts.font;
-    const lines = wrapCanvasText(ctx, text, maxWidth);
+    const lines = wrapCanvasText(ctx, maybeMask(text), maxWidth);
     for (const line of lines) {
       ensureSpace(opts.lineHeight);
       ctx.font = opts.font;

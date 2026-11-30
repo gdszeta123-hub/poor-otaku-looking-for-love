@@ -41,7 +41,11 @@ import {
   exportDebriefsAsMarkdown,
   exportDebriefsAsPdf,
 } from '../utils/exportDebriefs';
-import { createBlankUserProfile, isUserProfileNonEmpty } from '../utils/privacyGuard';
+import {
+  createBlankUserProfile,
+  isUserProfileNonEmpty,
+  sanitizeExternalHttpUrl,
+} from '../utils/privacyGuard';
 import { DebriefTrendChart } from './DebriefTrendChart';
 import { DimensionTrendLineChart } from './DimensionTrendLineChart';
 import { getCategoryStyle } from './PracticeNotesPanel';
@@ -1143,18 +1147,31 @@ export function ProfileStudio({
                             {activeEntry.sources && activeEntry.sources.length > 0 && (
                               <div className="pt-1 flex flex-wrap items-center gap-2 text-[11px] text-[#64748B]">
                                 <span>联网参考：</span>
-                                {activeEntry.sources.slice(0, 3).map((src, idx) => (
-                                  <a
-                                    key={idx}
-                                    href={src.uri}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="inline-flex items-center gap-0.5 text-[#2554C7] hover:underline max-w-[180px] truncate"
-                                  >
-                                    <span className="truncate">{src.title}</span>
-                                    <ExternalLink className="w-2.5 h-2.5 shrink-0" />
-                                  </a>
-                                ))}
+                                {activeEntry.sources.slice(0, 3).map((src, idx) => {
+                                  const safeUri = sanitizeExternalHttpUrl(src.uri);
+                                  if (!safeUri) {
+                                    return (
+                                      <span
+                                        key={idx}
+                                        className="inline-flex items-center gap-0.5 text-[#64748B] max-w-[180px] truncate"
+                                      >
+                                        <span className="truncate">{src.title}</span>
+                                      </span>
+                                    );
+                                  }
+                                  return (
+                                    <a
+                                      key={idx}
+                                      href={safeUri}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="inline-flex items-center gap-0.5 text-[#2554C7] hover:underline max-w-[180px] truncate"
+                                    >
+                                      <span className="truncate">{src.title}</span>
+                                      <ExternalLink className="w-2.5 h-2.5 shrink-0" />
+                                    </a>
+                                  );
+                                })}
                               </div>
                             )}
                           </>

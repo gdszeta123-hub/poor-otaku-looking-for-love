@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   ArrowLeft,
+  BookOpen,
   Check,
   CheckCircle2,
   Cpu,
@@ -57,6 +58,8 @@ interface ApiConfigStudioProps {
   privacySummary: LocalPrivacySummary;
   privacyMaskEnabled: boolean;
   onTogglePrivacyMask: () => void;
+  slidingSummaryEnabled?: boolean;
+  onToggleSlidingSummary?: () => void;
   onSelectEngine: (engine: ApiEngineId) => void;
   onRefreshStatus: () => Promise<EngineOptionInfo[] | void>;
   onSaveConfig: (next: RuntimeApiConfig) => Promise<EngineOptionInfo[] | void>;
@@ -151,6 +154,8 @@ export function ApiConfigStudio({
   privacySummary,
   privacyMaskEnabled,
   onTogglePrivacyMask,
+  slidingSummaryEnabled = true,
+  onToggleSlidingSummary,
   onSelectEngine,
   onRefreshStatus,
   onSaveConfig,
@@ -1559,6 +1564,44 @@ export function ApiConfigStudio({
               />
             </span>
           </button>
+
+          {onToggleSlidingSummary && (
+            <button
+              type="button"
+              role="switch"
+              aria-checked={slidingSummaryEnabled}
+              onClick={onToggleSlidingSummary}
+              className={`w-full px-3.5 py-2.5 rounded-lg border text-left flex items-center justify-between gap-2.5 transition-colors cursor-pointer ${
+                slidingSummaryEnabled
+                  ? 'bg-[#EEF3FC] border-[#B8CEF8] text-[#1D429E]'
+                  : 'bg-[#F8FAFC] border-[#E4E7EC] text-[#344054] hover:border-[#CBD5E1]'
+              }`}
+            >
+              <div className="min-w-0">
+                <div className="text-xs font-semibold flex items-center gap-1.5">
+                  <BookOpen className="w-3.5 h-3.5 shrink-0" />
+                  长对话滑动窗口记忆摘要
+                </div>
+                <p className="mt-0.5 text-[11px] opacity-85 leading-relaxed">
+                  {slidingSummaryEnabled
+                    ? '已开启：单次对话超过 20 轮后自动用轻量模型浓缩早期记忆，仅传「摘要 + 最近 12 条原文」，节省 Token 并防遗忘'
+                    : '已关闭：始终使用常规原始聊天记录，不额外发起早期摘要压缩（适合短对话或需要纯原文上下文时）'}
+                </p>
+              </div>
+              <span
+                aria-hidden="true"
+                className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                  slidingSummaryEnabled ? 'bg-[#2554C7]' : 'bg-[#CBD5E1]'
+                }`}
+              >
+                <span
+                  className={`inline-block h-4 w-4 rounded-full bg-white shadow-xs transition-transform ${
+                    slidingSummaryEnabled ? 'translate-x-4.5' : 'translate-x-0.5'
+                  }`}
+                />
+              </span>
+            </button>
+          )}
 
           <div className="grid grid-cols-2 gap-2 text-xs">
             <div className="rounded-lg bg-[#F8FAFC] border border-[#E4E7EC] px-3 py-2">

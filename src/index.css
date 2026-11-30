@@ -140,12 +140,28 @@
   animation: badge-reveal-pop 420ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
+@keyframes stage0-coachmark-pop {
+  0% {
+    transform: translateY(6px) scale(0.97);
+    opacity: 0;
+  }
+  100% {
+    transform: translateY(0) scale(1);
+    opacity: 1;
+  }
+}
+
+.stage0-coachmark-pop {
+  animation: stage0-coachmark-pop 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .badge-orbit-cw,
   .badge-orbit-ccw,
   .badge-foil-sheen,
   .badge-aura-breathe,
-  .badge-reveal-pop {
+  .badge-reveal-pop,
+  .stage0-coachmark-pop {
     animation: none !important;
   }
 }
@@ -170,7 +186,7 @@
 
 @media (max-width: 767px) {
   .app-shell-arena {
-    height: 100dvh;
+    height: var(--arena-vvh, 100dvh);
     overflow: hidden;
   }
 
@@ -180,6 +196,25 @@
     flex-direction: column;
     overflow: hidden;
     padding-bottom: calc(3.25rem + env(safe-area-inset-bottom, 0px));
+  }
+
+  /* When mobile virtual keyboard opens: hide fixed bottom nav and anchor composer cleanly to visualViewport */
+  html.arena-keyboard-open nav[aria-label="移动端底部导航"] {
+    display: none !important;
+  }
+
+  html.arena-keyboard-open .app-shell-arena {
+    height: var(--arena-vvh, 100dvh);
+    max-height: var(--arena-vvh, 100dvh);
+  }
+
+  html.arena-keyboard-open .app-main-arena {
+    padding-bottom: 0;
+  }
+
+  html.arena-keyboard-open [data-arena-composer-footer] {
+    padding-bottom: max(0.5rem, env(safe-area-inset-bottom, 0px));
+    scroll-margin-bottom: 8px;
   }
 }
 
@@ -205,7 +240,11 @@
   }
 
   .arena-main-stage {
-    height: clamp(540px, 68dvh, 660px);
+    height: clamp(600px, 78dvh, 780px);
+  }
+
+  [data-control-collapsed="true"] .arena-main-stage {
+    height: clamp(660px, 85dvh, 860px);
   }
 
   .arena-sidebar-deck {
@@ -237,7 +276,12 @@
 
   .arena-main-stage,
   .arena-sidebar-deck {
-    height: clamp(620px, calc(100dvh - 280px), 740px);
+    height: clamp(660px, calc(100dvh - 190px), 860px);
+  }
+
+  [data-control-collapsed="true"] .arena-main-stage,
+  [data-control-collapsed="true"] .arena-sidebar-deck {
+    height: clamp(720px, calc(100dvh - 135px), 920px);
   }
 }
 
@@ -265,6 +309,7 @@ html.arena-focus-mode [data-arena-chat-header],
 html.arena-focus-mode [data-arena-script-strip],
 html.arena-focus-mode [data-arena-tone-strip],
 html.arena-focus-mode [data-arena-composer-toolbar],
+html.arena-focus-mode [data-arena-mobile-action-rail],
 html.arena-focus-mode [data-arena-mobile-aux-btn],
 html.arena-focus-mode [data-arena-focus-hide],
 html.arena-focus-mode .arena-sidebar-deck {

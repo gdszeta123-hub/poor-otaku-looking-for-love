@@ -176,12 +176,13 @@ async function fetchOpenAICompatModelsEndpoint(
 }
 
 async function fetchGeminiLiveModels(apiKey: string): Promise<LiveModelItem[]> {
-  const url = `https://generativelanguage.googleapis.com/v1beta/models?pageSize=100&key=${encodeURIComponent(
-    apiKey
-  )}`;
+  const url = 'https://generativelanguage.googleapis.com/v1beta/models?pageSize=100';
   const resp = await fetch(url, {
     method: 'GET',
-    headers: { Accept: 'application/json' },
+    headers: {
+      Accept: 'application/json',
+      'x-goog-api-key': apiKey,
+    },
     signal: AbortSignal.timeout(8000),
   });
   if (!resp.ok) {

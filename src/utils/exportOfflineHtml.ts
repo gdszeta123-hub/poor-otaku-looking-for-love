@@ -1,4 +1,8 @@
-import { APP_STORAGE_PREFIX, CORE_PRIVACY_STORAGE_KEYS } from './privacyGuard';
+import {
+  APP_STORAGE_PREFIX,
+  CORE_PRIVACY_STORAGE_KEYS,
+  containsSensitiveSecretPattern,
+} from './privacyGuard';
 
 export interface OfflineHtmlBundleInfo {
   exists: boolean;
@@ -69,9 +73,14 @@ export function collectSafeLocalDataSnapshot(): Record<string, string> {
       const key = window.localStorage.key(i);
       if (!key) continue;
       if (!allowlistedKeys.has(key) && !key.startsWith(APP_STORAGE_PREFIX)) continue;
+      if (key === 'tongpin_ios_offline_nonsecret_prefs_v1') continue;
       if (/api.?key|secret|token|password/i.test(key)) continue;
       const value = window.localStorage.getItem(key);
-      if (typeof value === 'string' && value.length > 0) {
+      if (
+        typeof value === 'string' &&
+        value.length > 0 &&
+        !containsSensitiveSecretPattern(value)
+      ) {
         snapshot[key] = value;
       }
     }
@@ -135,6 +144,10 @@ function buildSelfClonedOfflineHtml(
   const oldSeed = clonedDoc.querySelector('#tongpin-offline-seed');
   if (oldSeed) {
     oldSeed.remove();
+  }
+  const residualLoader = clonedDoc.querySelector('#tongpin-offline-loader');
+  if (residualLoader) {
+    residualLoader.remove();
   }
 
   const snapshot = includeLocalData ? collectSafeLocalDataSnapshot() : {};
