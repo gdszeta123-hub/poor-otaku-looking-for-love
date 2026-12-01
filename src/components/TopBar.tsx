@@ -20,7 +20,10 @@ export function TopBar({ activeView, onSelectView, onStartNewDrill }: TopBarProp
   const isApiActive = activeView === 'api-config';
 
   return (
-    <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-sm border-b border-[#E4E7EC] shrink-0">
+    <header
+      data-app-topbar
+      className="sticky top-0 z-30 bg-white/95 backdrop-blur-sm border-b border-[#E4E7EC] shrink-0"
+    >
       <div className="max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8 h-12 md:h-16 flex items-center justify-between gap-2 md:gap-8">
         {/* Zone 1: Single-line Brand Wordmark */}
         <button

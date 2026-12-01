@@ -12,6 +12,17 @@ import {
   formatConversationSummaryBlock,
   sanitizeConversationSummary,
 } from '../utils/conversationWindow';
+import {
+  applyRefusalFrustrationPhysics,
+  formatRefusalScenarioPromptBlock,
+  getOfflineRefusalScenario,
+  sanitizeFrustrationResistanceProfile,
+  sanitizeOfflineRefusalScenario,
+} from '../data/offlineRefusalScenarios';
+import {
+  formatChallengeMissionPromptBlock,
+  sanitizeChallengeMissionId,
+} from '../data/challengeMissions';
 import { sanitizeExternalHttpUrl } from '../utils/privacyGuard';
 import {
   formatPersonaTraitsForPrompt,
@@ -980,6 +991,11 @@ ${hobbyCtx}
         body.offlineApproachPhase === 'exit'
           ? body.offlineApproachPhase
           : undefined;
+      const offlineRefusalScenario = sanitizeOfflineRefusalScenario(body.offlineRefusalScenario);
+      const frustrationProfile = sanitizeFrustrationResistanceProfile(body.frustrationProfile);
+      const challengeMissionId = sanitizeChallengeMissionId(body.challengeMissionId);
+      const challengeIntenseTriggered = Boolean(body.challengeIntenseTriggered);
+      const challengeCompleted = Boolean(body.challengeCompleted);
       const maleOfflineProfile =
         isStrangerApproach && !g.isFemaleUser
           ? getMaleOfflineApproachProfile(persona, {
@@ -1005,12 +1021,19 @@ ${
         g.isFemaleUser
           ? '女生版：男方保持礼貌边界与自然回应。'
           : `男生版：由女生当下状态作为起点，主导性格「${maleOfflineProfile?.primaryTraitLabel}」初始抗拒度 ${maleOfflineProfile?.initialResistance}%（${maleOfflineProfile?.resistanceLevelLabel}），适配破冰：${maleOfflineProfile?.openingInductionTitle}，雷区：${maleOfflineProfile?.avoidPitfall}。`
-      }`
+      }${formatRefusalScenarioPromptBlock(offlineRefusalScenario, persona.name, g.isFemaleUser, frustrationProfile)}`
     : ''
 }
 ${activeScript?.title ? `【当前情景剧本】${activeScript.title}：${activeScript.summary || ''}` : ''}
 ${activeTwist ? `【当前突发事件考验】${activeTwist.title}：${activeTwist.description}` : ''}
-${difficultyBoost ? '【难度增强模式已开启】请让对方更慢热、更有边界感，不轻易给高好感，要求用户表达更真诚有细节。' : ''}
+${difficultyBoost ? '【难度增强模式已开启】请让对方更慢热、更有边界感，不轻易给高好感，要求用户表达更真诚有细节。' : ''}${formatChallengeMissionPromptBlock({
+  missionId: challengeMissionId,
+  userTurnCount: history.filter((m) => m.role === 'user').length,
+  intenseTriggered: challengeIntenseTriggered,
+  alreadyCompleted: challengeCompleted,
+  personaName: persona.name,
+  isFemaleUser: g.isFemaleUser,
+})}
 【语调偏好】${toneStyle.label}（${toneStyle.promptDirective}）
 【用户画像】${userProfile.nickname}（${g.userRole}，${userProfile.age}岁，${userProfile.occupation}，喜欢：${(userProfile.favoriteGames || []).join('、')}）
 【模拟对象】${persona.name}（${g.targetRole}，${persona.age}岁，${persona.occupation}，${persona.mbti}，难度：${persona.difficulty}）
@@ -1186,10 +1209,15 @@ ${replyTo?.textPreview ? `[引用回复了「${replyTo.senderName || ''}」的�
         };
       }
 
+      const activeRefusalScenario = isStrangerApproach
+        ? getOfflineRefusalScenario(offlineRefusalScenario)
+        : null;
+      let finalDelta = delta;
+      let finalAffinity = newAffinity;
       let normalizedOfflineBodyLanguage: OfflineBodyLanguageFeedback | undefined;
       if (isStrangerApproach) {
         const rawObl = parsed.offlineBodyLanguage;
-        const distanceSignal: OfflineDistanceSignal =
+        let distanceSignal: OfflineDistanceSignal =
           rawObl?.distanceSignal === 'open' ||
           rawObl?.distanceSignal === 'cautious' ||
           rawObl?.distanceSignal === 'retreating'
@@ -1205,7 +1233,23 @@ ${replyTo?.textPreview ? `[引用回复了「${replyTo.senderName || ''}」的�
             : distanceSignal === 'retreating'
               ? Math.max(18, Math.min(44, newAffinity + 8))
               : Math.max(46, Math.min(68, newAffinity + 22));
-        const socialComfort = clamp(rawObl?.socialComfort, defaultComfort);
+        let socialComfort = clamp(rawObl?.socialComfort, defaultComfort);
+
+        if (activeRefusalScenario) {
+          const physics = applyRefusalFrustrationPhysics({
+            rawDelta: delta,
+            currentAffinity,
+            distanceSignal,
+            socialComfort,
+            reciprocitySignal: sig,
+            frustrationProfile,
+          });
+          finalDelta = physics.affinityDelta;
+          finalAffinity = physics.newAffinity;
+          distanceSignal = physics.distanceSignal;
+          socialComfort = physics.socialComfort;
+        }
+
         const parsedRecovery: AwkwardRecoveryOption[] = Array.isArray(rawObl?.awkwardRecoveryOptions)
           ? rawObl.awkwardRecoveryOptions
               .filter((item): item is Partial<AwkwardRecoveryOption> => Boolean(item && typeof item.line === 'string' && item.line.trim()))
@@ -1225,23 +1269,25 @@ ${replyTo?.textPreview ? `[引用回复了「${replyTo.senderName || ''}」的�
         const awkwardRecoveryOptions =
           parsedRecovery.length > 0
             ? parsedRecovery
-            : distanceSignal !== 'open' || delta <= 0 || socialComfort < 60
-              ? [
-                  {
-                    branchLabel: '轻松自嘲降压',
-                    situation: '对方略带戒备或接话偏短',
-                    postureTip: '身体略侧开留出通行空间，眼神短暂移回展台或桌面，语气放轻。',
-                    line: '哈哈不好意思突然搭话可能有点突兀，我纯属看到同好没忍住多嘴一句，你慢慢看就好。',
-                    whyItWorks: '主动先给台阶降低压迫感，常常能让对方卸下防备、反而更自然接话。',
-                  },
-                  {
-                    branchLabel: '体面撤退留余地',
-                    situation: '对方暂无深聊意愿或准备离开',
-                    postureTip: '微笑轻轻点头，顺势后退半步并自然转身，绝不追问或僵持。',
-                    line: '那我不打扰你继续逛啦，祝你今天玩得开心、都能蹲到喜欢的周边！',
-                    whyItWorks: '见好就收展现高分寸感，既尊重对方边界也保住自己的松弛体面。',
-                  },
-                ]
+            : distanceSignal !== 'open' || finalDelta <= 0 || socialComfort < 60
+              ? activeRefusalScenario
+                ? activeRefusalScenario.recoveryOptions
+                : [
+                    {
+                      branchLabel: '轻松自嘲降压',
+                      situation: '对方略带戒备或接话偏短',
+                      postureTip: '身体略侧开留出通行空间，眼神短暂移回展台或桌面，语气放轻。',
+                      line: '哈哈不好意思突然搭话可能有点突兀，我纯属看到同好没忍住多嘴一句，你慢慢看就好。',
+                      whyItWorks: '主动先给台阶降低压迫感，常常能让对方卸下防备、反而更自然接话。',
+                    },
+                    {
+                      branchLabel: '体面撤退留余地',
+                      situation: '对方暂无深聊意愿或准备离开',
+                      postureTip: '微笑轻轻点头，顺势后退半步并自然转身，绝不追问或僵持。',
+                      line: '那我不打扰你继续逛啦，祝你今天玩得开心、都能蹲到喜欢的周边！',
+                      whyItWorks: '见好就收展现高分寸感，既尊重对方边界也保住自己的松弛体面。',
+                    },
+                  ]
               : [];
         normalizedOfflineBodyLanguage = {
           postureCue:
@@ -1292,8 +1338,8 @@ ${replyTo?.textPreview ? `[引用回复了「${replyTo.senderName || ''}」的�
             : undefined,
         innerThought: parsed.innerThought || '感觉聊得还算自然，可以再看看接下来的节奏。',
         moodLabel: parsed.moodLabel || '平静好奇',
-        affinityDelta: delta,
-        newAffinity,
+        affinityDelta: finalDelta,
+        newAffinity: finalAffinity,
         traitFeedback: normalizedTraitFeedback,
         offlineBodyLanguage: normalizedOfflineBodyLanguage,
         coachAnalysis: {
@@ -1401,6 +1447,10 @@ ${chunkText}
       const persona = body.persona as Persona;
       const stageId = (body.stageId as TrainingStageId) || 'icebreaker';
       const stageName = (body.stageName as string) || '阶段一：同好破冰';
+      const stageObjective =
+        typeof body.stageObjective === 'string' && body.stageObjective.trim()
+          ? body.stageObjective.trim().slice(0, 360)
+          : '';
       const history = Array.isArray(body.history) ? (body.history as ChatMessage[]) : [];
       const draftHint = typeof body.draftHint === 'string' ? body.draftHint : '';
       const skill = loadEmbeddedStageSkillContext(stageId);
@@ -1415,9 +1465,21 @@ ${chunkText}
         sanitizeConversationSummary(body.conversationSummary)
       );
 
+      const assistRefusalScenario =
+        stageId === 'stranger_approach'
+          ? getOfflineRefusalScenario(sanitizeOfflineRefusalScenario(body.offlineRefusalScenario))
+          : null;
+      const assistFrustrationProfile = sanitizeFrustrationResistanceProfile(body.frustrationProfile);
+      const assistRefusalPrompt = assistRefusalScenario
+        ? `\n【拒绝应变模拟：${assistRefusalScenario.label}（${assistRefusalScenario.intensity}${assistFrustrationProfile ? ` · 动态抗挫折系数 x${assistFrustrationProfile.coefficient.toFixed(2)} ${assistFrustrationProfile.tierLabel}` : ''}）】训练目标：${assistRefusalScenario.drillGoal}；避坑：${assistRefusalScenario.avoidPitfalls.join('、')}。${assistFrustrationProfile && assistFrustrationProfile.weakSpotPatterns.length > 0 ? `历史薄弱点：${assistFrustrationProfile.weakSpotPatterns.join('、')}。` : ''}请给出3条不纠缠、尊重边界、稳住情绪并体面收场或解除误会的现场口语应对。`
+        : '';
+
       const { rawText, usedModel } = await callDirectLlmJson(rawFetch, {
-        systemInstruction: '你是狗头军师实时话术编排助手。生成3条短小自然、微信口语风格、不油腻的备选回复（稳健、会撩、推进）。严格只输出合法 JSON。',
-        userPrompt: `阶段：${stageName}\n对象：${persona.name}（${persona.personalitySummary}）\n${hobbyCtx}\n${assistSummaryBlock}对话记录：\n${historyText}\n${draftHint ? `用户草稿思路：${draftHint}\n` : ''}
+        systemInstruction:
+          stageId === 'stranger_approach'
+            ? '你是狗头军师实时线下沟通编排助手。生成3条短小自然、面对面口语风格、有分寸感的现场应对（稳健、会撩、推进）。严格只输出合法 JSON。'
+            : '你是狗头军师实时话术编排助手。生成3条短小自然、微信口语风格、不油腻的备选回复（稳健、会撩、推进）。严格只输出合法 JSON。',
+        userPrompt: `阶段：${stageName}${stageObjective ? `\n本轮核心战略目标：${stageObjective}` : ''}${assistRefusalPrompt}\n对象：${persona.name}（${persona.personalitySummary}）\n${hobbyCtx}\n${assistSummaryBlock}对话记录：\n${historyText}\n${draftHint ? `用户草稿思路：${draftHint}\n` : ''}
 返回 JSON：
 {"primaryStrategy":"本轮主策略与一句原因","options":[{"style":"稳健","text":"...","whyItWorks":"...","riskAndBranch":"..."},{"style":"会撩","text":"...","whyItWorks":"...","riskAndBranch":"..."},{"style":"推进","text":"...","whyItWorks":"...","riskAndBranch":"..."}]}`,
       });

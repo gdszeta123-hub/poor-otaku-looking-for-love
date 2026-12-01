@@ -8,6 +8,7 @@ import {
 import type {
   ApiEngineId,
   AwkwardRecoveryOption,
+  ChallengeMissionId,
   ChatMessage,
   CoachAnalysis,
   CompatProviderPreset,
@@ -15,6 +16,7 @@ import type {
   ConversationRollingSummary,
   EngineOptionInfo,
   EngineTestResult,
+  FrustrationResistanceProfile,
   HobbyKnowledgeEntry,
   HobbyKnowledgeModeType,
   HobbyKnowledgeSyncResult,
@@ -22,6 +24,7 @@ import type {
   OfflineBodyLanguageFeedback,
   OfflineDistanceSignal,
   OfflineEnvironmentHook,
+  OfflineRefusalScenarioId,
   Persona,
   ProfileDiagnosis,
   RandomEventTwist,
@@ -41,6 +44,12 @@ import type {
   WebIntelSource,
 } from '../src/types/training.ts';
 import { getToneStyleOption } from '../src/data/presets.ts';
+import {
+  applyRefusalFrustrationPhysics,
+  formatRefusalScenarioPromptBlock,
+  getOfflineRefusalScenario,
+} from '../src/data/offlineRefusalScenarios.ts';
+import { formatChallengeMissionPromptBlock } from '../src/data/challengeMissions.ts';
 import {
   formatPersonaTraitsForPrompt,
   getMaleOfflineApproachProfile,
@@ -1563,7 +1572,12 @@ export async function runSimulationTurn(params: {
   userMessageType?: 'text' | 'sticker' | 'voice';
   wasDoubleTextDuringBusy?: boolean;
   offlineApproachPhase?: OfflineApproachPhaseId;
+  offlineRefusalScenario?: OfflineRefusalScenarioId;
+  frustrationProfile?: FrustrationResistanceProfile | null;
   conversationSummary?: ConversationRollingSummary | null;
+  challengeMissionId?: ChallengeMissionId;
+  challengeIntenseTriggered?: boolean;
+  challengeCompleted?: boolean;
 }): Promise<{
   personaReply: string;
   personaReplyBubbles: string[];
@@ -1657,7 +1671,12 @@ ${
   * \`socialComfort\`：0–100 整数，刻画此刻现场互动的舒适度。
   * \`suggestedBodyCue\`：给用户下一句的 1 句具体肢体站位与微动作指导（如侧身45°、退回半步、轻声微笑、不要挡路或先收起手机）。
   * \`awkwardRecoveryOptions\`：当 \`distanceSignal\` 为 \`cautious\` / \`retreating\`、或 \`affinityDelta <= 0\`、或出现冷场/犹豫/婉拒苗头时，必须给出 2 条贴合当前瞬间的现场解围分支（每条含 \`branchLabel\`、\`situation\`、\`postureTip\`、\`line\`、\`whyItWorks\`）；若现场非常顺畅可返回空数组 []。
-- 狗头军师复盘须重点评估：现场破冰自然度、距离与分寸感、是否给了对方舒适的退出台阶，以及从陌生搭话过渡到交换联系方式的时机把控。`
+- 狗头军师复盘须重点评估：现场破冰自然度、距离与分寸感、是否给了对方舒适的退出台阶，以及从陌生搭话过渡到交换联系方式的时机把控。${formatRefusalScenarioPromptBlock(
+    params.offlineRefusalScenario,
+    params.persona.name,
+    g.isFemaleUser,
+    params.frustrationProfile
+  )}`
     : ''
 }
 ${
@@ -1678,7 +1697,14 @@ ${
 - 更严格的好感度判定：只有当学员真正展现高情商、不卑不亢、情绪精准共鸣或极具辨识度的幽默与分寸感时，才允许给予小幅至中幅加分（通常 +2 ~ +6，极佳可至 +8）；平淡无聊或略带压迫感可给 0 或小幅扣分，踩雷则果断给 -5 ~ -12。
 - 狗头军师复盘也须针对「难度增强」高防御场景，指出学员是如何化解（或意外触发）对方心理防线的，并给出更稳健、低需求感、不卑不亢的破防示范。`
     : ''
-}
+}${formatChallengeMissionPromptBlock({
+  missionId: params.challengeMissionId,
+  userTurnCount: params.history.filter((m) => m.role === 'user').length,
+  intenseTriggered: Boolean(params.challengeIntenseTriggered),
+  alreadyCompleted: Boolean(params.challengeCompleted),
+  personaName: params.persona.name,
+  isFemaleUser: g.isFemaleUser,
+})}
 ${
   params.activeTwist
     ? `\n【当前生效的随机突发考验】\n事件：${params.activeTwist.title}（${params.activeTwist.category}）\n情况：${params.activeTwist.description}\n考验要点：${params.activeTwist.challengeGoal}\n（请在回复与军师复盘中重点评估用户应对该突发事件的自然度与情商。）`
@@ -2107,10 +2133,16 @@ ${contextText}
     };
   }
 
+  const activeRefusalScenario = isStrangerApproach
+    ? getOfflineRefusalScenario(params.offlineRefusalScenario)
+    : null;
+
+  let finalAffinityDelta = clampedDelta;
+  let finalNewAffinity = newAffinity;
   let normalizedOfflineBodyLanguage: OfflineBodyLanguageFeedback | undefined;
   if (isStrangerApproach) {
     const rawObl = parsed.offlineBodyLanguage;
-    const distanceSignal: OfflineDistanceSignal =
+    let distanceSignal: OfflineDistanceSignal =
       rawObl?.distanceSignal === 'open' ||
       rawObl?.distanceSignal === 'cautious' ||
       rawObl?.distanceSignal === 'retreating'
@@ -2126,7 +2158,23 @@ ${contextText}
         : distanceSignal === 'retreating'
           ? Math.max(18, Math.min(44, newAffinity + 8))
           : Math.max(46, Math.min(68, newAffinity + 22));
-    const socialComfort = clampScore(rawObl?.socialComfort, defaultComfort);
+    let socialComfort = clampScore(rawObl?.socialComfort, defaultComfort);
+
+    if (activeRefusalScenario) {
+      const physics = applyRefusalFrustrationPhysics({
+        rawDelta: clampedDelta,
+        currentAffinity: params.currentAffinity,
+        distanceSignal,
+        socialComfort,
+        reciprocitySignal,
+        frustrationProfile: params.frustrationProfile,
+      });
+      finalAffinityDelta = physics.affinityDelta;
+      finalNewAffinity = physics.newAffinity;
+      distanceSignal = physics.distanceSignal;
+      socialComfort = physics.socialComfort;
+    }
+
     const postureCue =
       typeof rawObl?.postureCue === 'string' && rawObl.postureCue.trim()
         ? rawObl.postureCue.trim().slice(0, 110)
@@ -2163,25 +2211,27 @@ ${contextText}
 
     const needsFallbackRecovery =
       parsedRecovery.length === 0 &&
-      (distanceSignal !== 'open' || clampedDelta <= 0 || socialComfort < 60);
+      (distanceSignal !== 'open' || finalAffinityDelta <= 0 || socialComfort < 60);
 
     const awkwardRecoveryOptions: AwkwardRecoveryOption[] = needsFallbackRecovery
-      ? [
-          {
-            branchLabel: '轻松自嘲降压',
-            situation: '对方略带戒备或接话偏短',
-            postureTip: '身体略侧开留出通行空间，眼神短暂移回展台或桌面，语气放轻。',
-            line: '哈哈不好意思突然搭话可能有点突兀，我纯属看到同好没忍住多嘴一句，你慢慢看就好。',
-            whyItWorks: '主动先给台阶降低压迫感，常常能让对方卸下防备、反而更自然接话。',
-          },
-          {
-            branchLabel: '体面撤退留余地',
-            situation: '对方暂无深聊意愿或准备离开',
-            postureTip: '微笑轻轻点头，顺势后退半步并自然转身，绝不追问或僵持。',
-            line: '那我不打扰你继续逛啦，祝你今天玩得开心、都能蹲到喜欢的周边！',
-            whyItWorks: '见好就收展现高分寸感，既尊重对方边界也保住自己的松弛体面。',
-          },
-        ]
+      ? activeRefusalScenario
+        ? activeRefusalScenario.recoveryOptions
+        : [
+            {
+              branchLabel: '轻松自嘲降压',
+              situation: '对方略带戒备或接话偏短',
+              postureTip: '身体略侧开留出通行空间，眼神短暂移回展台或桌面，语气放轻。',
+              line: '哈哈不好意思突然搭话可能有点突兀，我纯属看到同好没忍住多嘴一句，你慢慢看就好。',
+              whyItWorks: '主动先给台阶降低压迫感，常常能让对方卸下防备、反而更自然接话。',
+            },
+            {
+              branchLabel: '体面撤退留余地',
+              situation: '对方暂无深聊意愿或准备离开',
+              postureTip: '微笑轻轻点头，顺势后退半步并自然转身，绝不追问或僵持。',
+              line: '那我不打扰你继续逛啦，祝你今天玩得开心、都能蹲到喜欢的周边！',
+              whyItWorks: '见好就收展现高分寸感，既尊重对方边界也保住自己的松弛体面。',
+            },
+          ]
       : parsedRecovery;
 
     normalizedOfflineBodyLanguage = {
@@ -2203,8 +2253,8 @@ ${contextText}
     busyReason: cleanBusyReason,
     innerThought: parsed.innerThought,
     moodLabel: parsed.moodLabel,
-    affinityDelta: clampedDelta,
-    newAffinity,
+    affinityDelta: finalAffinityDelta,
+    newAffinity: finalNewAffinity,
     traitFeedback: normalizedTraitFeedback,
     offlineBodyLanguage: normalizedOfflineBodyLanguage,
     coachAnalysis: {
@@ -2224,6 +2274,7 @@ export async function generateReplyAssist(params: {
   persona: Persona;
   stageId: TrainingStageId;
   stageName: string;
+  stageObjective?: string;
   history: ChatMessage[];
   draftHint?: string;
   intelItems: WebIntelItem[];
@@ -2232,6 +2283,8 @@ export async function generateReplyAssist(params: {
   difficultyBoost?: boolean;
   customHobbyKnowledge?: HobbyKnowledgeEntry[];
   offlineApproachPhase?: OfflineApproachPhaseId;
+  offlineRefusalScenario?: OfflineRefusalScenarioId;
+  frustrationProfile?: FrustrationResistanceProfile | null;
   conversationSummary?: ConversationRollingSummary | null;
 }): Promise<{
   primaryStrategy: string;
@@ -2277,7 +2330,9 @@ export async function generateReplyAssist(params: {
   const { rawText, usedModel, fallbackTriggered } = await generateWithEngine(
     params.apiEngine || 'auto',
     {
-      contents: `当前阶段（${g.editionLabel}）：${params.stageName}
+      contents: `当前阶段（${g.editionLabel}）：${params.stageName}${
+        params.stageObjective ? `\n【本轮核心战略目标】${params.stageObjective}` : ''
+      }
 ${
   isStrangerApproach
     ? `【特别阶段 00 · 线下陌生搭讪模式（当前子流程：${
@@ -2286,7 +2341,13 @@ ${
           : params.offlineApproachPhase === 'observe'
             ? '01. 环境观察——重点示范基于现场周边/展台/排队细节的自然第一句破冰'
             : '02. 话题启动——重点示范顺着现场共同细节自然接话并保持舒适距离'
-      }）】你们此刻素不相识、正身处漫展/游戏展/快闪店/聚会现场面对面交流，还没有微信！请生成适合现场自然开口的简短口语话术。\n`
+      }）】你们此刻素不相识、正身处漫展/游戏展/快闪店/聚会现场面对面交流，还没有微信！请生成适合现场自然开口的简短口语话术。${(() => {
+        const refScenario = getOfflineRefusalScenario(params.offlineRefusalScenario);
+        const fp = params.frustrationProfile;
+        return refScenario
+          ? `\n【当前正在进行拒绝应变模拟：${refScenario.label}（${refScenario.intensity}${fp ? ` · 动态抗挫折系数 x${fp.coefficient.toFixed(2)} ${fp.tierLabel}` : ''}）】训练目标：${refScenario.drillGoal}；避坑：${refScenario.avoidPitfalls.join('、')}。${fp && fp.weakSpotPatterns.length > 0 ? `需规避历史习惯：${fp.weakSpotPatterns.join('、')}。` : ''}请给出 3 条高情商、不纠缠、能瞬间稳住局面或体面撤离的随机应变话术（稳健=零压退场/降压；会撩=松弛幽默化解尴尬但仍尊重边界；推进=透明解除误会后把选择权交还对方）。`
+          : '';
+      })()}\n`
     : ''
 }【用户画像】
 ${formatUserProfilePrompt(params.userProfile)}

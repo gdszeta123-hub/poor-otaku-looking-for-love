@@ -1,11 +1,14 @@
 import type {
+  ChallengeMissionId,
   ChatMessage,
   DynamicBadgeDefinition,
   DynamicBadgeId,
   DynamicBadgeRecord,
   DynamicBadgeSessionSnapshot,
+  OfflineRefusalScenarioId,
   Persona,
   SessionAwardedDynamicBadge,
+  TrainingStageId,
 } from '../types/training';
 
 export const DYNAMIC_BADGE_CATALOG: DynamicBadgeDefinition[] = [
@@ -175,6 +178,104 @@ export const DYNAMIC_BADGE_CATALOG: DynamicBadgeDefinition[] = [
       return { matched: false, proofText: '' };
     },
   },
+  {
+    id: 'approach_ice_charm',
+    title: '流萤初遇·现场心动',
+    englishCode: 'SPARK ENCOUNTER',
+    subtitle: '陌生搭讪单场快速建立松弛舒适感与高分破冰',
+    description:
+      '在「00. 陌生搭讪」实战中借现场细节自然切入、守住一臂礼貌分寸，让原本素不相识的对象在短时间内明显放松并愿意交换联系方式，点亮 7 天限时搭讪流光徽章。',
+    requirementText: '单场「00. 陌生搭讪」让对方舒适度 ≥ 78%，或好感度净增 ≥ +16 分且最终 ≥ 55 分',
+    category: '搭讪实战',
+    theme: 'emerald',
+    rarityLabel: '限时稀有',
+    durationHours: 24 * 7,
+    durationLabel: '7 天有效',
+    honorBonus: 130,
+    accentLabel: '现场破冰',
+    evaluateSession: (s) => {
+      const isApproach =
+        s.stageId === 'stranger_approach' || /搭讪|陌生/.test(s.stageName || '');
+      if (!isApproach) return { matched: false, proofText: '' };
+      const comfort = s.maxSocialComfort ?? 0;
+      if (comfort >= 78) {
+        return {
+          matched: true,
+          proofText: `陌生搭讪现场舒适度飙升至 ${comfort}%`,
+        };
+      }
+      if (s.affinityGain >= 16 && s.finalAffinity >= 55) {
+        return {
+          matched: true,
+          proofText: `搭讪单场好感度净增 +${s.affinityGain} 分（收官 ${s.finalAffinity} 分）`,
+        };
+      }
+      return { matched: false, proofText: '' };
+    },
+  },
+  {
+    id: 'refusal_diamond_shield',
+    title: '玄晶稳态·逆风破局',
+    englishCode: 'DIAMOND POISE',
+    subtitle: '搭讪拒绝高压场景下零越界、高稳态体面控场',
+    description:
+      '面对真实且尖锐的拒绝反应（礼貌婉拒、漠然无视、防备警惕乃至激烈反感），做到零踩雷、不卑不亢且用体面与幽默化解尴尬，点亮 10 天限时抗压流光徽章。',
+    requirementText:
+      '单场搭讪拒绝模拟零边界扣分且情绪稳态均值 ≥ 76 分（或高压/激烈场景体面完成 ≥ 2 轮）',
+    category: '搭讪实战',
+    theme: 'glacier',
+    rarityLabel: '限时史诗',
+    durationHours: 24 * 10,
+    durationLabel: '10 天有效',
+    honorBonus: 175,
+    accentLabel: '逆风抗压',
+    evaluateSession: (s) => {
+      const isRefusal = Boolean(s.refusalScenarioId && s.refusalScenarioId !== 'none');
+      if (!isRefusal || s.turnsCount < 1) return { matched: false, proofText: '' };
+      const boundaryCount = s.boundaryTriggeredCount ?? 0;
+      const composure = s.composureAvg ?? 0;
+      const coeff = s.frustrationCoefficient ?? 1.0;
+      const isHighPressure = s.refusalScenarioId === 'intense_hostile' || coeff >= 1.25;
+      if (boundaryCount === 0 && composure >= 76) {
+        return {
+          matched: true,
+          proofText: `拒绝模拟零越界且情绪稳态均值达 ${composure} 分（强度 x${coeff.toFixed(2)}）`,
+        };
+      }
+      if (isHighPressure && boundaryCount === 0 && s.turnsCount >= 2 && composure >= 70) {
+        return {
+          matched: true,
+          proofText: `高压拒绝模拟（x${coeff.toFixed(2)}）体面完成 ${s.turnsCount} 轮`,
+        };
+      }
+      return { matched: false, proofText: '' };
+    },
+  },
+  {
+    id: 'challenge_blaze_breaker',
+    title: '炽焰平息·临危破局',
+    englishCode: 'BLAZE BREAKER',
+    subtitle: '单场成功攻克演练前选定的高难挑战任务',
+    description:
+      '在演练开始前立下挑战军令状（如成功化解激烈反应、达成三连互惠或零踩雷稳态通关），并在实战对话中漂亮兑现，点亮 10 天限时炽焰动态徽章。',
+    requirementText: '单场演练成功达成已开启的「挑战任务」（含化解激烈反应等）',
+    category: '双绝复合',
+    theme: 'crimson',
+    rarityLabel: '限时史诗',
+    durationHours: 24 * 10,
+    durationLabel: '10 天有效',
+    honorBonus: 160,
+    accentLabel: '挑战通关',
+    evaluateSession: (s) => {
+      if (s.completedChallengeId && s.completedChallengeId !== 'none') {
+        return {
+          matched: true,
+          proofText: `单场成功通关挑战任务「${s.completedChallengeTitle || '专项挑战'}」`,
+        };
+      }
+      return { matched: false, proofText: '' };
+    },
+  },
 ];
 
 export function getDynamicBadgeDefinition(id: DynamicBadgeId): DynamicBadgeDefinition | undefined {
@@ -182,8 +283,8 @@ export function getDynamicBadgeDefinition(id: DynamicBadgeId): DynamicBadgeDefin
 }
 
 /**
- * Extracts per-session affinity peak, total gain, and longest consecutive positive reciprocity streak
- * strictly from the current session's chat messages.
+ * Extracts per-session affinity peak, total gain, longest consecutive positive reciprocity streak,
+ * and Stage 00 comfort/composure metrics strictly from the current session's chat messages.
  */
 export function extractSessionDynamicStats(params: {
   messages: ChatMessage[];
@@ -192,15 +293,35 @@ export function extractSessionDynamicStats(params: {
   personaName: string;
   personaDifficulty?: Persona['difficulty'];
   stageName: string;
+  stageId?: TrainingStageId;
+  refusalScenarioId?: OfflineRefusalScenarioId;
+  frustrationCoefficient?: number;
+  completedChallengeId?: ChallengeMissionId;
+  completedChallengeTitle?: string;
 }): DynamicBadgeSessionSnapshot {
-  const { messages, initialAffinity, finalAffinity, personaName, personaDifficulty, stageName } =
-    params;
+  const {
+    messages,
+    initialAffinity,
+    finalAffinity,
+    personaName,
+    personaDifficulty,
+    stageName,
+    stageId,
+    refusalScenarioId,
+    frustrationCoefficient,
+    completedChallengeId,
+    completedChallengeTitle,
+  } = params;
 
   let runningAffinity = initialAffinity;
   let peakAffinity = Math.max(initialAffinity, finalAffinity);
   let currentStreak = 0;
   let maxPositiveStreak = 0;
   let positiveTurnsCount = 0;
+  let maxSocialComfort = 0;
+  let composureSum = 0;
+  let composureSamples = 0;
+  let boundaryTriggeredCount = 0;
 
   for (const msg of messages) {
     if (msg.role !== 'persona') continue;
@@ -209,6 +330,12 @@ export function extractSessionDynamicStats(params: {
       if (runningAffinity > peakAffinity) {
         peakAffinity = runningAffinity;
       }
+      if (msg.affinityDelta <= -4) {
+        boundaryTriggeredCount += 1;
+      }
+    }
+    if (typeof msg.offlineBodyLanguage?.socialComfort === 'number') {
+      maxSocialComfort = Math.max(maxSocialComfort, msg.offlineBodyLanguage.socialComfort);
     }
     if (msg.coachAnalysis) {
       if (msg.coachAnalysis.reciprocitySignal === '积极互惠') {
@@ -220,15 +347,33 @@ export function extractSessionDynamicStats(params: {
       } else {
         currentStreak = 0;
       }
+      if (msg.coachAnalysis.reciprocitySignal === '触发边界') {
+        boundaryTriggeredCount += 1;
+      }
+      if (msg.coachAnalysis.dimensionScores) {
+        const { empathy = 0, sincerity = 0 } = msg.coachAnalysis.dimensionScores;
+        composureSum += (empathy + sincerity) / 2;
+        composureSamples += 1;
+      }
     }
   }
 
   const turnsCount = messages.filter((m) => m.role === 'user').length;
+  const composureAvg =
+    composureSamples > 0 ? Math.round(composureSum / composureSamples) : undefined;
 
   return {
     personaName,
     personaDifficulty,
     stageName,
+    stageId,
+    refusalScenarioId,
+    frustrationCoefficient,
+    maxSocialComfort: maxSocialComfort > 0 ? maxSocialComfort : undefined,
+    composureAvg,
+    boundaryTriggeredCount,
+    completedChallengeId,
+    completedChallengeTitle,
     initialAffinity,
     finalAffinity,
     peakAffinity,

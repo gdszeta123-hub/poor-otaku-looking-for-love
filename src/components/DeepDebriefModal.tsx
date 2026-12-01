@@ -187,14 +187,20 @@ export function DeepDebriefModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-[#0F172A]/50 backdrop-blur-[2px] flex items-center justify-center p-3 sm:p-5"
+      className="fixed inset-0 z-50 bg-[#0F172A]/50 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-5"
       role="dialog"
       aria-modal="true"
       aria-labelledby="deep-debrief-title"
+      onClick={() => {
+        if (!isLoading) onClose();
+      }}
     >
-      <div className="bg-white border border-[#E4E7EC] rounded-2xl max-w-4xl w-full max-h-[90vh] flex flex-col overflow-hidden shadow-2xl">
+      <div
+        className="bg-white border border-[#E4E7EC] rounded-t-2xl sm:rounded-2xl max-w-4xl w-full max-h-[92dvh] flex flex-col overflow-hidden shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
         {/* Top Editorial Header */}
-        <header className="px-6 py-5 border-b border-[#E4E7EC] bg-[#FAFBFD] flex items-start justify-between gap-4 shrink-0">
+        <header className="px-4 sm:px-6 py-3.5 sm:py-5 border-b border-[#E4E7EC] bg-[#FAFBFD] flex items-start justify-between gap-3 sm:gap-4 shrink-0">
           <div className="space-y-1 min-w-0">
             <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-[#2554C7]">
               <Sparkles className="w-3.5 h-3.5 shrink-0" />
@@ -202,7 +208,7 @@ export function DeepDebriefModal({
             </div>
             <h2
               id="deep-debrief-title"
-              className="text-xl font-semibold tracking-tight text-[#111827]"
+              className="text-base sm:text-xl font-semibold tracking-tight text-[#111827]"
             >
               与 {debrief?.personaName || personaName} 的对话深度复盘
             </h2>
@@ -752,22 +758,23 @@ export function DeepDebriefModal({
         </div>
 
         {/* Sticky Footer */}
-        <footer className="px-4 sm:px-6 py-3.5 sm:py-4 border-t border-[#E4E7EC] bg-[#FAFBFD] flex flex-wrap items-center justify-between gap-3 shrink-0">
-          <div className="flex flex-wrap items-center gap-2">
+        <footer className="px-4 sm:px-6 pt-3 sm:py-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] border-t border-[#E4E7EC] bg-[#FAFBFD] flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-2 sm:gap-3 shrink-0">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
             {debrief && !isLoading && (
               <>
                 <button
                   type="button"
                   onClick={() => setActiveTab(activeTab === 'replay' ? 'all' : 'replay')}
                   title="播放本轮对话的情感波动曲线与关键转折录像回放，并支持合成视频文件下载"
-                  className={`inline-flex items-center justify-center gap-1.5 px-3.5 py-2 min-h-[44px] sm:min-h-0 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap cursor-pointer ${
+                  className={`inline-flex items-center justify-center gap-1 sm:gap-1.5 px-2.5 sm:px-3.5 py-1.5 sm:py-2 min-h-[36px] sm:min-h-0 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap cursor-pointer ${
                     activeTab === 'replay'
                       ? 'text-white bg-[#2554C7] border-[#2554C7] hover:bg-[#1E44A5]'
                       : 'text-[#1D429E] bg-[#EEF3FC] border-[#C7D7F7] hover:border-[#2554C7] hover:bg-[#E0EAFA]'
                   }`}
                 >
-                  <Film className="w-3.5 h-3.5" />
-                  {activeTab === 'replay' ? '返回文字复盘' : '生成录像回放视频'}
+                  <Film className="w-3.5 h-3.5 shrink-0" />
+                  <span className="sm:hidden">{activeTab === 'replay' ? '返回复盘' : '录像回放'}</span>
+                  <span className="hidden sm:inline">{activeTab === 'replay' ? '返回文字复盘' : '生成录像回放视频'}</span>
                 </button>
 
                 <button
@@ -775,22 +782,23 @@ export function DeepDebriefModal({
                   onClick={() => void handleExportPdf()}
                   disabled={isExportingPdf}
                   title="导出包含完整对话实录、五维能力雷达图、亮点痛点与实操建议的结构化 PDF 报告"
-                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 min-h-[44px] sm:min-h-0 text-xs font-medium text-[#1D429E] bg-[#F5F8FF] border border-[#2554C7] hover:bg-[#E7EFFD] disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                  className="inline-flex items-center justify-center gap-1 sm:gap-1.5 px-2.5 sm:px-3.5 py-1.5 sm:py-2 min-h-[36px] sm:min-h-0 text-xs font-medium text-[#1D429E] bg-[#F5F8FF] border border-[#2554C7] hover:bg-[#E7EFFD] disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
                 >
                   {isExportingPdf ? (
                     <>
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      正在生成 PDF...
+                      <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                      <span>生成 PDF...</span>
                     </>
                   ) : pdfExportedFlag ? (
                     <>
-                      <Check className="w-3.5 h-3.5 text-[#15803D]" />
-                      已导出复盘 PDF
+                      <Check className="w-3.5 h-3.5 text-[#15803D] shrink-0" />
+                      <span>已导出 PDF</span>
                     </>
                   ) : (
                     <>
-                      <FileText className="w-3.5 h-3.5" />
-                      导出复盘报告 (PDF)
+                      <FileText className="w-3.5 h-3.5 shrink-0" />
+                      <span className="sm:hidden">导出 PDF</span>
+                      <span className="hidden sm:inline">导出复盘报告 (PDF)</span>
                     </>
                   )}
                 </button>
@@ -798,17 +806,19 @@ export function DeepDebriefModal({
                 <button
                   type="button"
                   onClick={handleExportMarkdown}
-                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2 min-h-[44px] sm:min-h-0 text-xs font-medium text-[#344054] bg-white border border-[#D0D5DD] hover:border-[#2554C7] hover:text-[#2554C7] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                  className="inline-flex items-center justify-center gap-1 sm:gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 min-h-[36px] sm:min-h-0 text-xs font-medium text-[#344054] bg-white border border-[#D0D5DD] hover:border-[#2554C7] hover:text-[#2554C7] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
                 >
                   {exportedFlag ? (
                     <>
-                      <Check className="w-3.5 h-3.5 text-[#15803D]" />
-                      已导出 Markdown
+                      <Check className="w-3.5 h-3.5 text-[#15803D] shrink-0" />
+                      <span className="sm:hidden">已导出 MD</span>
+                      <span className="hidden sm:inline">已导出 Markdown</span>
                     </>
                   ) : (
                     <>
-                      <Download className="w-3.5 h-3.5" />
-                      导出 Markdown
+                      <Download className="w-3.5 h-3.5 shrink-0" />
+                      <span className="sm:hidden">MD</span>
+                      <span className="hidden sm:inline">导出 Markdown</span>
                     </>
                   )}
                 </button>
@@ -820,29 +830,29 @@ export function DeepDebriefModal({
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex flex-wrap items-center justify-end gap-2">
             <button
               type="button"
               onClick={onContinueChat}
-              className="px-3.5 py-2 min-h-[44px] sm:min-h-0 text-xs sm:text-sm font-medium text-[#344054] bg-white border border-[#D0D5DD] hover:bg-[#F9FAFB] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+              className="px-3 sm:px-3.5 py-2 min-h-[38px] sm:min-h-0 text-xs sm:text-sm font-medium text-[#344054] bg-white border border-[#D0D5DD] hover:bg-[#F9FAFB] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
             >
-              继续当前对话
+              继续对话
             </button>
             <button
               type="button"
               onClick={onRestartDrill}
-              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 min-h-[44px] sm:min-h-0 text-xs sm:text-sm font-medium text-[#1D429E] bg-[#EEF3FC] hover:bg-[#E0EAFA] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+              className="inline-flex items-center justify-center gap-1.5 px-3 sm:px-3.5 py-2 min-h-[38px] sm:min-h-0 text-xs sm:text-sm font-medium text-[#1D429E] bg-[#EEF3FC] hover:bg-[#E0EAFA] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5" />
-              开启新一轮演练
+              新一轮演练
             </button>
             {debrief && !isLoading && (
               <button
                 type="button"
                 onClick={onClose}
-                className="px-4 py-2 min-h-[44px] sm:min-h-0 text-xs sm:text-sm font-medium text-white bg-[#2554C7] hover:bg-[#1E44A5] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                className="px-3.5 sm:px-4 py-2 min-h-[38px] sm:min-h-0 text-xs sm:text-sm font-medium text-white bg-[#2554C7] hover:bg-[#1E44A5] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
               >
-                已存入成长档案
+                完成复盘
               </button>
             )}
           </div>

@@ -297,8 +297,8 @@ html.arena-focus-mode body {
   background-color: #FAFBFD;
 }
 
-html.arena-focus-mode header,
-html.arena-focus-mode footer,
+html.arena-focus-mode [data-app-topbar],
+html.arena-focus-mode [data-app-footer],
 html.arena-focus-mode nav[aria-label="移动端底部导航"],
 html.arena-focus-mode [data-engine-switcher-bar],
 html.arena-focus-mode [data-ios-standalone-bar],

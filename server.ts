@@ -34,6 +34,11 @@ import {
   getOfflineBundleInfo,
 } from './server/offlineBundleBuilder.ts';
 import { sanitizeConversationSummary } from './src/utils/conversationWindow.ts';
+import {
+  sanitizeFrustrationResistanceProfile,
+  sanitizeOfflineRefusalScenario,
+} from './src/data/offlineRefusalScenarios.ts';
+import { sanitizeChallengeMissionId } from './src/data/challengeMissions.ts';
 import type {
   ApiEngineId,
   ChatMessage,
@@ -400,7 +405,12 @@ async function startServer() {
         userMessageType,
         wasDoubleTextDuringBusy,
         offlineApproachPhase,
+        offlineRefusalScenario,
+        frustrationProfile,
         conversationSummary,
+        challengeMissionId,
+        challengeIntenseTriggered,
+        challengeCompleted,
       } = req.body ?? {};
 
       if (!userProfile || !persona || !userMessage || typeof userMessage !== 'string') {
@@ -451,7 +461,12 @@ async function startServer() {
         userMessageType: sanitizedMsgType,
         wasDoubleTextDuringBusy: Boolean(wasDoubleTextDuringBusy),
         offlineApproachPhase: sanitizedApproachPhase,
+        offlineRefusalScenario: sanitizeOfflineRefusalScenario(offlineRefusalScenario),
+        frustrationProfile: sanitizeFrustrationResistanceProfile(frustrationProfile),
         conversationSummary: sanitizeConversationSummary(conversationSummary),
+        challengeMissionId: sanitizeChallengeMissionId(challengeMissionId),
+        challengeIntenseTriggered: Boolean(challengeIntenseTriggered),
+        challengeCompleted: Boolean(challengeCompleted),
       });
 
       res.json(result);
@@ -626,6 +641,7 @@ async function startServer() {
         persona,
         stageId,
         stageName,
+        stageObjective,
         history,
         draftHint,
         intelItems,
@@ -634,6 +650,8 @@ async function startServer() {
         difficultyBoost,
         customHobbyKnowledge,
         offlineApproachPhase,
+        offlineRefusalScenario,
+        frustrationProfile,
         conversationSummary,
       } = req.body ?? {};
       if (!userProfile || !persona) {
@@ -651,6 +669,10 @@ async function startServer() {
         persona,
         stageId: stageId || 'icebreaker',
         stageName: stageName || '阶段一：同好破冰',
+        stageObjective:
+          typeof stageObjective === 'string' && stageObjective.trim()
+            ? stageObjective.trim().slice(0, 360)
+            : undefined,
         history: Array.isArray(history) ? history : [],
         draftHint: typeof draftHint === 'string' ? draftHint : undefined,
         intelItems: Array.isArray(intelItems) ? intelItems : [],
@@ -661,6 +683,8 @@ async function startServer() {
           ? (customHobbyKnowledge as HobbyKnowledgeEntry[]).slice(0, 40)
           : undefined,
         offlineApproachPhase: sanitizedApproachPhase,
+        offlineRefusalScenario: sanitizeOfflineRefusalScenario(offlineRefusalScenario),
+        frustrationProfile: sanitizeFrustrationResistanceProfile(frustrationProfile),
         conversationSummary: sanitizeConversationSummary(conversationSummary),
       });
       res.json(result);

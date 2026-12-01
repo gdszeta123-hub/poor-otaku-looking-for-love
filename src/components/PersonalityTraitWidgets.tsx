@@ -1,6 +1,8 @@
+import { useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
   ChevronRight,
   Info,
   RotateCcw,
@@ -242,12 +244,14 @@ export function PersonalityTraitIconStrip({
   traits,
   activeFeedback,
   compact = false,
+  singleLine = false,
   variant,
   onSelectTrait,
 }: {
   traits: PersonalityTraitDefinition[];
   activeFeedback?: TraitTriggerFeedback | null;
   compact?: boolean;
+  singleLine?: boolean;
   variant?: TraitStripVariant;
   onSelectTrait: (traitId: PersonalityTraitId) => void;
 }) {
@@ -333,7 +337,7 @@ export function PersonalityTraitIconStrip({
 
   return (
     <div
-      className={`inline-flex items-center flex-wrap ${
+      className={`inline-flex items-center ${singleLine ? 'flex-nowrap' : 'flex-wrap'} ${
         resolvedVariant === 'compact' ? 'gap-1.5' : 'gap-2'
       }`}
       role="group"
@@ -434,6 +438,7 @@ export function TraitFeedbackBanner({
   feedback: TraitTriggerFeedback;
   onInspectTrait?: (traitId: PersonalityTraitId) => void;
 }) {
+  const [expanded, setExpanded] = useState(false);
   const trait = getPersonalityTrait(feedback.traitId);
   const isResonated = feedback.polarity === 'resonated';
   const isClashed = feedback.polarity === 'clashed';
@@ -444,6 +449,12 @@ export function TraitFeedbackBanner({
       ? 'bg-[#FEF2F2] border-[#FECACA] text-[#7F1D1D]'
       : 'bg-[#F8FAFC] border-[#E2E8F0] text-[#334155]';
 
+  const dividerTone = isResonated
+    ? 'border-[#BBF7D0]/80'
+    : isClashed
+      ? 'border-[#FECACA]/80'
+      : 'border-[#E2E8F0]';
+
   const statusText = isResonated ? '语气契合' : isClashed ? '触发反制' : '平稳试探';
   const statusAccent = isResonated
     ? 'text-[#15803D]'
@@ -451,72 +462,81 @@ export function TraitFeedbackBanner({
       ? 'text-[#DC2626]'
       : 'text-[#475569]';
 
+  const deltaLabel =
+    typeof feedback.bonusAffinityDelta === 'number' && feedback.bonusAffinityDelta !== 0
+      ? feedback.bonusAffinityDelta > 0
+        ? `+${feedback.bonusAffinityDelta}`
+        : String(feedback.bonusAffinityDelta)
+      : null;
+
   return (
-    <div
-      className={`mt-1.5 w-full max-w-[440px] rounded-xl border px-3 py-2 text-xs leading-relaxed ${containerTone}`}
-    >
-      <div className="flex flex-wrap items-center justify-between gap-x-2.5 gap-y-1">
-        <div className="flex items-center gap-1.5 min-w-0">
-          <button
-            type="button"
-            onClick={() => onInspectTrait?.(feedback.traitId)}
-            className={`inline-flex items-center gap-1.5 pl-0.5 pr-2 py-0.5 rounded-md border font-semibold hover:brightness-95 transition-[filter] cursor-pointer whitespace-nowrap shrink-0 ${
-              trait
-                ? `${trait.bgClass} ${trait.borderClass} ${trait.textClass}`
-                : `bg-white border-[#CBD5E1] ${statusAccent}`
+    <div className={`w-full max-w-[440px] rounded-xl border text-xs ${containerTone}`}>
+      <button
+        type="button"
+        onClick={() => setExpanded((prev) => !prev)}
+        aria-expanded={expanded}
+        className="w-full px-2.5 py-1.5 flex items-center justify-between gap-2 text-left cursor-pointer"
+        title={expanded ? '收起性格触发备注' : '展开查看性格触发详情与语气识别'}
+      >
+        <div className="flex items-center gap-1.5 min-w-0 flex-1">
+          <span
+            className={`w-4 h-4 rounded-[4px] border inline-flex items-center justify-center shrink-0 ${
+              trait ? trait.iconBoxClass : 'bg-[#F1F5F9] border-[#CBD5E1] text-[#475569]'
             }`}
-            title="查看该性格标签的触发条件"
           >
-            <span
-              className={`w-4 h-4 rounded-[4px] border inline-flex items-center justify-center shrink-0 ${
-                trait ? trait.iconBoxClass : 'bg-[#F1F5F9] border-[#CBD5E1] text-[#475569]'
-              }`}
-            >
-              <TraitVisualIcon
-                iconKey={trait?.iconKey ?? 'haughty_tsundere'}
-                className="w-2.5 h-2.5 shrink-0"
-              />
-            </span>
-            <span className="text-[11px] leading-none">{feedback.traitLabel}</span>
-          </button>
-          <span aria-hidden="true" className="text-[#94A3B8]">
+            <TraitVisualIcon
+              iconKey={trait?.iconKey ?? 'haughty_tsundere'}
+              className="w-2.5 h-2.5 shrink-0"
+            />
+          </span>
+          <span className="font-semibold whitespace-nowrap shrink-0">{feedback.traitLabel}</span>
+          <span aria-hidden="true" className="text-[#94A3B8] shrink-0">
             ·
           </span>
-          <span className="font-semibold truncate">{feedback.triggerTitle}</span>
+          <span className="truncate opacity-90">{feedback.triggerTitle}</span>
         </div>
 
-        <div className="flex items-center gap-2 text-[11px] font-mono-num tabular-nums shrink-0">
-          <span className={`inline-flex items-center gap-1 font-sans font-medium ${statusAccent}`}>
+        <div className="flex items-center gap-1.5 text-[11px] font-mono-num tabular-nums shrink-0">
+          <span className={`inline-flex items-center gap-0.5 font-sans font-medium ${statusAccent}`}>
             {isResonated ? (
-              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+              <CheckCircle2 className="w-3 h-3 shrink-0" />
             ) : isClashed ? (
-              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+              <AlertTriangle className="w-3 h-3 shrink-0" />
             ) : (
-              <Info className="w-3.5 h-3.5 shrink-0" />
+              <Info className="w-3 h-3 shrink-0" />
             )}
-            <span>{statusText}</span>
+            <span>{feedback.alignmentScore}%</span>
           </span>
-          <span aria-hidden="true" className="text-[#94A3B8]">
-            ·
-          </span>
-          <span className="font-semibold">配合度 {feedback.alignmentScore}%</span>
-          {typeof feedback.bonusAffinityDelta === 'number' && feedback.bonusAffinityDelta !== 0 && (
-            <>
-              <span aria-hidden="true" className="text-[#94A3B8]">
-                ·
-              </span>
-              <span className={`font-semibold ${statusAccent}`}>
-                标签修正 {feedback.bonusAffinityDelta > 0 ? `+${feedback.bonusAffinityDelta}` : feedback.bonusAffinityDelta}
-              </span>
-            </>
-          )}
+          {deltaLabel && <span className={`font-semibold ${statusAccent}`}>{deltaLabel}</span>}
+          <ChevronDown
+            className={`w-3.5 h-3.5 opacity-65 transition-transform duration-150 shrink-0 ${
+              expanded ? 'rotate-180' : ''
+            }`}
+          />
         </div>
-      </div>
+      </button>
 
-      <p className="mt-1 text-xs leading-relaxed opacity-90">{feedback.feedbackEffect}</p>
-      {feedback.userToneRead && (
-        <div className="mt-1 text-[11px] opacity-75">
-          语气识别：{feedback.userToneRead}
+      {expanded && (
+        <div className={`px-3 pb-2.5 pt-2 border-t ${dividerTone} space-y-1.5 leading-relaxed`}>
+          <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-[11px] font-mono-num tabular-nums">
+            <span className={`font-sans font-medium ${statusAccent}`}>
+              {statusText} · 配合度 {feedback.alignmentScore}%
+              {deltaLabel ? ` · 标签修正 ${deltaLabel}` : ''}
+            </span>
+            {onInspectTrait && (
+              <button
+                type="button"
+                onClick={() => onInspectTrait(feedback.traitId)}
+                className="font-sans font-medium text-[#2554C7] hover:text-[#1D429E] cursor-pointer whitespace-nowrap"
+              >
+                查看「{feedback.traitLabel}」条件 →
+              </button>
+            )}
+          </div>
+          <p className="text-xs leading-relaxed opacity-90">{feedback.feedbackEffect}</p>
+          {feedback.userToneRead && (
+            <div className="text-[11px] opacity-75">语气识别：{feedback.userToneRead}</div>
+          )}
         </div>
       )}
     </div>

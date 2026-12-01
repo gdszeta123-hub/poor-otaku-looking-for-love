@@ -11,11 +11,13 @@ import type {
   UserProfile,
 } from '../types/training';
 
+import { generateRandomUserNickname } from './randomIdentity';
+
 export const HERO_SCENE_IMAGE = '/src/assets/images/hero_studio_scene_1795612371119.jpg';
 
 export const DEFAULT_MALE_PROFILE: UserProfile = {
   gender: 'male',
-  nickname: '星野零',
+  nickname: '',
   age: 26,
   city: '上海',
   occupation: '后端开发工程师',
@@ -33,7 +35,7 @@ export const DEFAULT_MALE_PROFILE: UserProfile = {
 
 export const DEFAULT_FEMALE_PROFILE: UserProfile = {
   gender: 'female',
-  nickname: '桃汽云雀',
+  nickname: '',
   age: 25,
   city: '上海',
   occupation: '品牌视觉设计师',
@@ -56,7 +58,11 @@ export const DEFAULT_FEMALE_PROFILE: UserProfile = {
 export const DEFAULT_USER_PROFILE: UserProfile = DEFAULT_MALE_PROFILE;
 
 export function getDefaultProfileForGender(gender: UserGender): UserProfile {
-  return gender === 'female' ? DEFAULT_FEMALE_PROFILE : DEFAULT_MALE_PROFILE;
+  const base = gender === 'female' ? DEFAULT_FEMALE_PROFILE : DEFAULT_MALE_PROFILE;
+  return {
+    ...base,
+    nickname: generateRandomUserNickname(gender),
+  };
 }
 
 export function getTargetGender(userGender: UserGender): UserGender {

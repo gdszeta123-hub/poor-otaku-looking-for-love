@@ -7,6 +7,7 @@ import {
   ChevronDown,
   ChevronUp,
   Compass,
+  Dices,
   DoorOpen,
   Eye,
   Footprints,
@@ -26,15 +27,21 @@ import {
 } from 'lucide-react';
 import type {
   AwkwardRecoveryOption,
+  FrustrationResistanceProfile,
   MaleOfflineApproachProfile,
   OfflineApproachPhaseId,
   OfflineBodyLanguageFeedback,
   OfflineDistanceSignal,
   OfflineEnvironmentObserveResult,
+  OfflineRefusalScenarioId,
   TrainingStageId,
   UserGender,
 } from '../types/training';
 import { getPersonalityTrait } from '../data/personalityTraits';
+import {
+  getOfflineRefusalScenario,
+  OFFLINE_REFUSAL_SCENARIOS,
+} from '../data/offlineRefusalScenarios';
 import { AvatarImage } from './AvatarImage';
 import { TraitVisualIcon } from './PersonalityTraitWidgets';
 
@@ -347,6 +354,9 @@ interface OfflineApproachFlowBarProps {
   isEnvObserveOpen?: boolean;
   onOpenOnboarding?: () => void;
   collapseTrigger?: boolean;
+  refusalScenarioId?: OfflineRefusalScenarioId;
+  frustrationProfile?: FrustrationResistanceProfile | null;
+  onSelectRefusalScenario?: (scenarioId: OfflineRefusalScenarioId | 'random') => void;
 }
 
 export function OfflineApproachFlowBar({
@@ -363,18 +373,25 @@ export function OfflineApproachFlowBar({
   onSendDirect,
   onOpenOnboarding,
   collapseTrigger,
+  refusalScenarioId = 'none',
+  frustrationProfile,
+  onSelectRefusalScenario,
 }: OfflineApproachFlowBarProps) {
   const [isExpanded, setIsExpanded] = useState(false);
+  const [isRefusalPanelOpen, setIsRefusalPanelOpen] = useState(false);
+  const activeRefusalScenario = getOfflineRefusalScenario(refusalScenarioId);
 
   useEffect(() => {
     if (collapseTrigger) {
       setIsExpanded(false);
+      setIsRefusalPanelOpen(false);
     }
   }, [collapseTrigger]);
 
   useEffect(() => {
     if (userTurnCount > 0) {
       setIsExpanded(false);
+      setIsRefusalPanelOpen(false);
     }
   }, [userTurnCount]);
 
@@ -415,6 +432,7 @@ export function OfflineApproachFlowBar({
                   key={step.id}
                   type="button"
                   onClick={() => {
+                    setIsRefusalPanelOpen(false);
                     if (activePhase === step.id) {
                       setIsExpanded((v) => !v);
                     } else {
@@ -445,11 +463,37 @@ export function OfflineApproachFlowBar({
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
+          {onSelectRefusalScenario && (
+            <button
+              type="button"
+              onClick={() => {
+                setIsExpanded(false);
+                setIsRefusalPanelOpen((v) => !v);
+              }}
+              aria-expanded={isRefusalPanelOpen}
+              className={`inline-flex items-center gap-1 px-1.5 sm:px-2 py-1 text-[11px] font-medium rounded-md transition-colors shrink-0 cursor-pointer whitespace-nowrap ${
+                activeRefusalScenario
+                  ? 'bg-[#FEF2F2] text-[#B91C1C] border border-[#FECACA]'
+                  : isRefusalPanelOpen
+                    ? 'bg-[#FFF1F2] text-[#B91C1C]'
+                    : 'text-[#9A3412] hover:bg-[#FEF2F2]/80'
+              }`}
+              title="按对方不同拒绝反应开展随机应变模拟（礼貌婉拒、漠然无视、激烈反感等）"
+            >
+              <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+              <span className="sm:hidden">
+                {activeRefusalScenario ? activeRefusalScenario.shortLabel : '拒绝'}
+              </span>
+              <span className="hidden sm:inline">
+                {activeRefusalScenario ? `拒绝·${activeRefusalScenario.shortLabel}` : '拒绝模拟'}
+              </span>
+            </button>
+          )}
           {onOpenOnboarding && (
             <button
               type="button"
               onClick={onOpenOnboarding}
-              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-[#047857] hover:bg-[#ECFDF5] rounded-md transition-colors shrink-0 cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1 px-1.5 sm:px-2 py-1 text-[11px] font-medium text-[#047857] hover:bg-[#ECFDF5] rounded-md transition-colors shrink-0 cursor-pointer whitespace-nowrap"
               title="查看 Stage 00 环境观察破冰引导"
             >
               <HelpCircle className="w-3.5 h-3.5 shrink-0" />
@@ -458,14 +502,141 @@ export function OfflineApproachFlowBar({
           )}
           <button
             type="button"
-            onClick={() => setIsExpanded((v) => !v)}
-            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-[#78716C] hover:text-[#92400E] hover:bg-[#F5F0E8] rounded-md transition-colors shrink-0 cursor-pointer whitespace-nowrap"
+            onClick={() => {
+              setIsRefusalPanelOpen(false);
+              setIsExpanded((v) => !v);
+            }}
+            className="inline-flex items-center gap-1 px-1.5 sm:px-2 py-1 text-[11px] font-medium text-[#78716C] hover:text-[#92400E] hover:bg-[#F5F0E8] rounded-md transition-colors shrink-0 cursor-pointer whitespace-nowrap"
           >
-            <span>{isExpanded ? '收起' : '步骤提示'}</span>
+            <span className="sm:hidden">{isExpanded ? '收起' : '提示'}</span>
+            <span className="hidden sm:inline">{isExpanded ? '收起' : '步骤提示'}</span>
             {isExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
           </button>
         </div>
       </div>
+
+      {/* On-Demand Refusal Reaction Drill Selector (6 distinct reaction scenarios + Random Blindbox) */}
+      {isRefusalPanelOpen && onSelectRefusalScenario && (
+        <div className="mt-2 pt-2 border-t border-[#F0E6D6] space-y-2 max-h-[300px] overflow-y-auto">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0 text-xs">
+              <span className="font-semibold text-[#111827]">拒绝反应模拟</span>
+              <span className="text-[11px] text-[#64748B] ml-1.5">
+                按对方不同拒绝反应演练随机应变与体面收场
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                disabled={disabled}
+                onClick={() => {
+                  onSelectRefusalScenario('random');
+                  setIsRefusalPanelOpen(false);
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-white bg-[#B91C1C] hover:bg-[#991B1B] disabled:opacity-50 rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                title="随机进入一种拒绝反应场景，检验真实随机应变能力"
+              >
+                <Dices className="w-3 h-3 shrink-0" />
+                <span>随机盲测</span>
+              </button>
+              {activeRefusalScenario && (
+                <button
+                  type="button"
+                  disabled={disabled}
+                  onClick={() => {
+                    onSelectRefusalScenario('none');
+                    setIsRefusalPanelOpen(false);
+                  }}
+                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-[#526071] hover:text-[#111827] hover:bg-[#F1F5F9] rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <span>切回常规搭讪</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {frustrationProfile && (
+            <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 px-2.5 py-1.5 rounded-lg bg-[#FFF8F6] border border-[#F5DDD7] text-[11px] leading-snug">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="font-semibold text-[#991B1B]">
+                  动态抗挫折系数{' '}
+                  <span className="font-mono-num tabular-nums">
+                    x{frustrationProfile.coefficient.toFixed(2)}
+                  </span>
+                </span>
+                <span aria-hidden="true" className="text-[#E5B8B0]">
+                  ·
+                </span>
+                <span className="font-medium text-[#B45309]">{frustrationProfile.tierLabel}</span>
+                {frustrationProfile.weakSpotPatterns.length > 0 && (
+                  <>
+                    <span aria-hidden="true" className="text-[#E5B8B0]">
+                      ·
+                    </span>
+                    <span className="text-[#78716C]">
+                      定向加压：{frustrationProfile.weakSpotPatterns.join(' / ')}
+                    </span>
+                  </>
+                )}
+              </div>
+              <span className="text-[#64748B]">{frustrationProfile.rationale}</span>
+            </div>
+          )}
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+            {OFFLINE_REFUSAL_SCENARIOS.map((item) => {
+              const isSelected = refusalScenarioId === item.id;
+              const intensityColor =
+                item.intensity === '高压'
+                  ? 'text-[#B91C1C]'
+                  : item.intensity === '中度'
+                    ? 'text-[#B45309]'
+                    : 'text-[#047857]';
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  disabled={disabled}
+                  onClick={() => {
+                    onSelectRefusalScenario(item.id);
+                    setIsRefusalPanelOpen(false);
+                  }}
+                  className={`p-2 rounded-lg border text-left transition-colors cursor-pointer disabled:opacity-50 ${
+                    isSelected
+                      ? 'bg-[#FEF2F2]/80 border-[#DC2626] text-[#111827]'
+                      : 'bg-white border-[#EAE2D6] text-[#334155] hover:border-[#FCA5A5] hover:bg-[#FFFBFB]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1 text-xs">
+                    <span className={`font-semibold truncate ${isSelected ? 'text-[#B91C1C]' : 'text-[#111827]'}`}>
+                      {item.label}
+                    </span>
+                    <span className={`text-[10px] font-medium shrink-0 ${intensityColor}`}>
+                      {item.intensity}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 text-[11px] text-[#64748B] leading-snug line-clamp-2">
+                    {item.summary}
+                  </p>
+                </button>
+              );
+            })}
+          </div>
+
+          {activeRefusalScenario && (
+            <div className="pt-1.5 border-t border-[#F1E8DC] space-y-0.5 text-[11px] leading-relaxed">
+              <p className="text-[#334155]">
+                <span className="font-semibold text-[#111827]">当前应变目标：</span>
+                {activeRefusalScenario.drillGoal}
+              </p>
+              <p className="text-[#9A3412]">
+                <span className="font-semibold">避坑重点：</span>
+                {activeRefusalScenario.avoidPitfalls.slice(0, 2).join('；')}
+              </p>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* On-Demand Compact Phase Guide (Collapsed by default so chat stays spacious) */}
       {isExpanded && (
@@ -929,114 +1100,140 @@ export function OfflineBodyLanguageCard({
   onFillInput,
   onSendDirect,
 }: OfflineBodyLanguageCardProps) {
-  const [showBranches, setShowBranches] = useState(
-    feedback.distanceSignal !== 'open' || Boolean(feedback.awkwardRecoveryOptions?.length)
-  );
+  const [expanded, setExpanded] = useState(false);
+  const [showBranches, setShowBranches] = useState(feedback.distanceSignal === 'retreating');
   const signalMeta = DISTANCE_SIGNAL_META[feedback.distanceSignal] ?? DISTANCE_SIGNAL_META.cautious;
   const recoveryList = feedback.awkwardRecoveryOptions ?? [];
 
   return (
-    <div className="mt-1.5 w-full rounded-xl border border-[#F3DFC1] bg-[#FFFDF9] px-3 py-2 text-left space-y-1.5">
-      {/* Header row: distance signal + social comfort */}
-      <div className="flex flex-wrap items-center justify-between gap-1.5">
-        <div className="inline-flex items-center gap-1.5">
+    <div className="w-full max-w-[440px] rounded-xl border border-[#F3DFC1] bg-[#FFFDF9] text-left">
+      {/* Compact single-line toggle header */}
+      <button
+        type="button"
+        onClick={() => setExpanded((prev) => !prev)}
+        aria-expanded={expanded}
+        className="w-full px-2.5 py-1.5 flex items-center justify-between gap-2 text-left cursor-pointer"
+        title={expanded ? '收起现场肢体信号备注' : '展开查看对方微动作、站位提示与解围分支'}
+      >
+        <div className="inline-flex items-center gap-1.5 min-w-0">
           <Eye className="w-3.5 h-3.5 text-[#B45309] shrink-0" />
-          <span className="text-[11px] font-semibold text-[#92400E]">现场肢体信号</span>
-          <span
-            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-semibold ${signalMeta.badgeClass}`}
-          >
-            <span className={`w-1.5 h-1.5 rounded-full ${signalMeta.dotClass}`} />
-            {signalMeta.label}
+          <span className="text-[11px] font-semibold text-[#92400E] whitespace-nowrap">
+            现场肢体信号
           </span>
+          <span aria-hidden="true" className="text-[#D6C4A8]">
+            ·
+          </span>
+          <span className="text-[11px] font-medium text-[#78350F] truncate">{signalMeta.label}</span>
         </div>
-        <span className="text-[11px] text-[#78716C] font-mono-num">
-          舒适度 <strong className="text-[#111827]">{feedback.socialComfort}%</strong>
-        </span>
-      </div>
 
-      {/* Observed posture cue */}
-      <p className="text-[11px] text-[#44403C] leading-relaxed">
-        <span className="font-medium text-[#78350F]">对方微动作：</span>
-        {feedback.postureCue}
-      </p>
-
-      {/* Coaching physical cue for user */}
-      <div className="flex items-start gap-1.5 rounded-lg bg-[#FEF7EC] border border-[#F5E1BE] px-2.5 py-1.5 text-[11px] text-[#78350F] leading-relaxed">
-        <Footprints className="w-3.5 h-3.5 text-[#B45309] shrink-0 mt-0.5" />
-        <span>
-          <strong className="font-semibold">你的站位与肢体提示：</strong>
-          {feedback.suggestedBodyCue}
-        </span>
-      </div>
-
-      {/* Conditional awkwardness recovery branches */}
-      {recoveryList.length > 0 && (
-        <div className="pt-1 border-t border-[#F5E6D0] space-y-1.5">
-          <div className="flex items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#B45309]">
-              <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
-              应对冷场/戒备 · 现场解围分支
+        <div className="inline-flex items-center gap-1.5 text-[11px] text-[#78716C] font-mono-num tabular-nums shrink-0">
+          <span>
+            舒适度 <strong className="text-[#111827]">{feedback.socialComfort}%</strong>
+          </span>
+          {recoveryList.length > 0 && !expanded && (
+            <span className="font-sans text-[#B45309] font-medium">
+              · 解围({recoveryList.length})
             </span>
-            <button
-              type="button"
-              onClick={() => setShowBranches((prev) => !prev)}
-              className="text-[11px] text-[#92400E] hover:text-[#78350F] font-medium cursor-pointer"
-            >
-              {showBranches ? '收起' : `展开 (${recoveryList.length})`}
-            </button>
+          )}
+          <ChevronDown
+            className={`w-3.5 h-3.5 text-[#92400E]/75 transition-transform duration-150 shrink-0 ${
+              expanded ? 'rotate-180' : ''
+            }`}
+          />
+        </div>
+      </button>
+
+      {expanded && (
+        <div className="px-3 pb-2.5 pt-2 border-t border-[#F5E6D0] space-y-2">
+          {/* Observed posture cue */}
+          <p className="text-[11px] text-[#44403C] leading-relaxed">
+            <span className="font-medium text-[#78350F]">对方微动作：</span>
+            {feedback.postureCue}
+          </p>
+
+          {/* Coaching physical cue for user */}
+          <div className="flex items-start gap-1.5 pt-1.5 border-t border-[#F5E6D0]/70 text-[11px] text-[#78350F] leading-relaxed">
+            <Footprints className="w-3.5 h-3.5 text-[#B45309] shrink-0 mt-0.5" />
+            <span>
+              <strong className="font-semibold">站位与肢体提示：</strong>
+              {feedback.suggestedBodyCue}
+            </span>
           </div>
 
-          {showBranches && (
-            <div className="space-y-1.5">
-              {recoveryList.map((opt, idx) => (
-                <div
-                  key={`${opt.branchLabel}-${idx}`}
-                  className="rounded-lg border border-[#EFE2CE] bg-white px-2.5 py-2 space-y-1"
+          {/* Conditional awkwardness recovery branches */}
+          {recoveryList.length > 0 && (
+            <div className="pt-1.5 border-t border-[#F5E6D0] space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#B45309]">
+                  <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+                  应对冷场/戒备 · 现场解围分支
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowBranches((prev) => !prev)}
+                  className="text-[11px] text-[#92400E] hover:text-[#78350F] font-medium cursor-pointer"
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-semibold text-[#92400E]">
-                      分支 0{idx + 1} · {opt.branchLabel}
-                    </span>
-                    {opt.situation && (
-                      <span className="text-[10px] text-[#78716C] truncate">{opt.situation}</span>
-                    )}
-                  </div>
-                  <p className="text-[11px] text-[#9A3412] leading-snug">
-                    <span className="font-medium">肢体配合：</span>
-                    {opt.postureTip}
-                  </p>
-                  <p className="text-xs text-[#111827] leading-relaxed">“{opt.line}”</p>
-                  {opt.whyItWorks && (
-                    <p className="text-[10px] text-[#64748B] leading-snug">{opt.whyItWorks}</p>
-                  )}
-                  {(onFillInput || onSendDirect) && (
-                    <div className="pt-1 flex items-center justify-end gap-1.5">
-                      {onFillInput && (
-                        <button
-                          type="button"
-                          onClick={() => onFillInput(opt.line)}
-                          disabled={disabled}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium text-[#344054] bg-white border border-[#D0D5DD] hover:border-[#B45309] hover:text-[#92400E] disabled:opacity-45 rounded-md transition-colors cursor-pointer"
-                        >
-                          <PenLine className="w-3 h-3" />
-                          <span>填入</span>
-                        </button>
+                  {showBranches ? '收起' : `展开 (${recoveryList.length})`}
+                </button>
+              </div>
+
+              {showBranches && (
+                <div className="space-y-1.5">
+                  {recoveryList.map((opt, idx) => (
+                    <div
+                      key={`${opt.branchLabel}-${idx}`}
+                      className="rounded-lg border border-[#EFE2CE] bg-white px-2.5 py-2 space-y-1"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold text-[#92400E]">
+                          分支 0{idx + 1} · {opt.branchLabel}
+                        </span>
+                        {opt.situation && (
+                          <span className="text-[10px] text-[#78716C] truncate">
+                            {opt.situation}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-[#9A3412] leading-snug">
+                        <span className="font-medium">肢体配合：</span>
+                        {opt.postureTip}
+                      </p>
+                      <p className="text-xs text-[#111827] leading-relaxed">“{opt.line}”</p>
+                      {opt.whyItWorks && (
+                        <p className="text-[10px] text-[#64748B] leading-snug">
+                          {opt.whyItWorks}
+                        </p>
                       )}
-                      {onSendDirect && (
-                        <button
-                          type="button"
-                          onClick={() => onSendDirect(opt.line)}
-                          disabled={disabled}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium text-white bg-[#B45309] hover:bg-[#92400E] disabled:bg-[#94A3B8] rounded-md transition-colors cursor-pointer"
-                        >
-                          <Send className="w-3 h-3" />
-                          <span>照这句说</span>
-                        </button>
+                      {(onFillInput || onSendDirect) && (
+                        <div className="pt-1 flex items-center justify-end gap-1.5">
+                          {onFillInput && (
+                            <button
+                              type="button"
+                              onClick={() => onFillInput(opt.line)}
+                              disabled={disabled}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium text-[#344054] bg-white border border-[#D0D5DD] hover:border-[#B45309] hover:text-[#92400E] disabled:opacity-45 rounded-md transition-colors cursor-pointer"
+                            >
+                              <PenLine className="w-3 h-3" />
+                              <span>填入</span>
+                            </button>
+                          )}
+                          {onSendDirect && (
+                            <button
+                              type="button"
+                              onClick={() => onSendDirect(opt.line)}
+                              disabled={disabled}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium text-white bg-[#B45309] hover:bg-[#92400E] disabled:bg-[#94A3B8] rounded-md transition-colors cursor-pointer"
+                            >
+                              <Send className="w-3 h-3" />
+                              <span>照这句说</span>
+                            </button>
+                          )}
+                        </div>
                       )}
                     </div>
-                  )}
+                  ))}
                 </div>
-              ))}
+              )}
             </div>
           )}
         </div>
@@ -1047,6 +1244,7 @@ export function OfflineBodyLanguageCard({
 
 interface AwkwardRescueDrawerProps {
   latestFeedback?: OfflineBodyLanguageFeedback | null;
+  refusalScenarioId?: OfflineRefusalScenarioId;
   disabled?: boolean;
   onClose: () => void;
   onFillInput: (text: string) => void;
@@ -1055,6 +1253,7 @@ interface AwkwardRescueDrawerProps {
 
 export function AwkwardRescueDrawer({
   latestFeedback,
+  refusalScenarioId = 'none',
   disabled,
   onClose,
   onFillInput,
@@ -1062,13 +1261,19 @@ export function AwkwardRescueDrawer({
 }: AwkwardRescueDrawerProps) {
   const aiBranches = latestFeedback?.awkwardRecoveryOptions ?? [];
   const hasAiBranches = aiBranches.length > 0;
-  const [activeTab, setActiveTab] = useState<'ai' | 'silence' | 'wechat_hesitate' | 'graceful_exit'>(
-    hasAiBranches ? 'ai' : 'silence'
-  );
+  const activeRefusalScenario = getOfflineRefusalScenario(refusalScenarioId);
+  const [activeTab, setActiveTab] = useState<
+    'ai' | 'refusal' | 'silence' | 'wechat_hesitate' | 'graceful_exit'
+  >(activeRefusalScenario ? 'refusal' : hasAiBranches ? 'ai' : 'silence');
 
   const selectedPreset =
     OFFLINE_AWKWARD_RESCUE_TABS.find((t) => t.id === activeTab) ?? OFFLINE_AWKWARD_RESCUE_TABS[0];
-  const displayOptions = activeTab === 'ai' && hasAiBranches ? aiBranches : selectedPreset.options;
+  const displayOptions =
+    activeTab === 'refusal' && activeRefusalScenario
+      ? activeRefusalScenario.recoveryOptions
+      : activeTab === 'ai' && hasAiBranches
+        ? aiBranches
+        : selectedPreset.options;
 
   return (
     <div className="absolute inset-x-0 bottom-0 z-20 px-3.5 py-3 md:px-5 bg-white border-t border-[#F3DFC1] shadow-[0_-12px_28px_rgba(15,23,42,0.12)] space-y-2.5 max-h-[82%] overflow-y-auto">
@@ -1079,7 +1284,7 @@ export function AwkwardRescueDrawer({
             尴尬救急 · 现场应对分支
           </span>
           <span className="hidden sm:inline text-[11px] text-[#78716C] truncate">
-            · 卡壳、被婉拒或加微信犹豫时，用肢体降压 + 体面话术稳住局面
+            · 卡壳、被婉拒或遭遇冷遇时，用肢体降压 + 体面话术稳住局面
           </span>
         </div>
         <button
@@ -1095,6 +1300,20 @@ export function AwkwardRescueDrawer({
 
       {/* Branch category tabs */}
       <div className="flex flex-wrap items-center gap-1.5">
+        {activeRefusalScenario && (
+          <button
+            type="button"
+            onClick={() => setActiveTab('refusal')}
+            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium border transition-colors cursor-pointer ${
+              activeTab === 'refusal'
+                ? 'bg-[#B91C1C] text-white border-[#B91C1C]'
+                : 'bg-white text-[#B91C1C] border-[#FECACA] hover:border-[#B91C1C]'
+            }`}
+          >
+            <ShieldAlert className="w-3 h-3" />
+            <span>{activeRefusalScenario.label}应对</span>
+          </button>
+        )}
         {hasAiBranches && (
           <button
             type="button"
@@ -1129,9 +1348,11 @@ export function AwkwardRescueDrawer({
       </div>
 
       <p className="text-[11px] text-[#78716C] leading-snug">
-        {activeTab === 'ai' && hasAiBranches
-          ? `基于当前「${latestFeedback?.postureCue || '现场状态'}」生成的即时解围分支：`
-          : selectedPreset.subtitle}
+        {activeTab === 'refusal' && activeRefusalScenario
+          ? `当前「${activeRefusalScenario.label}（${activeRefusalScenario.intensity}）」专属应变策略：${activeRefusalScenario.drillGoal}`
+          : activeTab === 'ai' && hasAiBranches
+            ? `基于当前「${latestFeedback?.postureCue || '现场状态'}」生成的即时解围分支：`
+            : selectedPreset.subtitle}
       </p>
 
       {/* Branch cards */}

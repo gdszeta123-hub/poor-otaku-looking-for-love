@@ -1,15 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Award, X } from 'lucide-react';
 import {
-  ALL_PRESET_PERSONAS,
   DEFAULT_FEMALE_PROFILE,
   DEFAULT_MALE_PROFILE,
-  DEFAULT_USER_PROFILE,
   PRESET_INTEL_TOPICS_BY_GENDER,
   getDefaultProfileForGender,
-  getPresetPersonasForUserGender,
   getTargetGender,
 } from './data/presets';
+import {
+  LEGACY_DEFAULT_NICKNAMES,
+  generateRandomPersona,
+  generateRandomUserNickname,
+  isAutoOrLegacyNickname,
+} from './data/randomIdentity';
 import { DEFAULT_TRAINING_METRICS, evaluateAchievements } from './data/achievements';
 import {
   evaluateAndMergeSessionDynamicBadges,
@@ -17,6 +20,7 @@ import {
 } from './data/dynamicBadges';
 import type {
   ApiEngineId,
+  ChallengeMissionId,
   CoachAnalysis,
   CoachDimensionScores,
   CompatProviderPreset,
@@ -26,6 +30,8 @@ import type {
   EngineOptionInfo,
   HobbyKnowledgeEntry,
   HobbyKnowledgeSyncResult,
+  OfflineDistanceSignal,
+  OfflineRefusalScenarioId,
   Persona,
   PersonalityTraitId,
   ProfileDiagnosis,
@@ -113,19 +119,21 @@ export default function App() {
     } catch {
       // Ignore storage access errors
     }
-    const saved = readStorage<Partial<UserProfile>>(STORAGE_KEYS.profile, DEFAULT_USER_PROFILE);
-    const gender: UserGender = saved.gender === 'female' ? 'female' : 'male';
+    const saved = readStorage<Partial<UserProfile> | null>(STORAGE_KEYS.profile, null);
+    const gender: UserGender = saved?.gender === 'female' ? 'female' : 'male';
     const defaultProfile = getDefaultProfileForGender(gender);
-    const migratedNickname =
-      saved.nickname === '阿泽'
-        ? DEFAULT_MALE_PROFILE.nickname
-        : saved.nickname === '林晓'
-          ? DEFAULT_FEMALE_PROFILE.nickname
-          : saved.nickname;
+    if (!saved) {
+      return defaultProfile;
+    }
+    const rawNickname = (saved.nickname ?? '').trim();
+    const resolvedNickname =
+      !rawNickname || LEGACY_DEFAULT_NICKNAMES.has(rawNickname)
+        ? generateRandomUserNickname(gender)
+        : rawNickname;
     return {
       ...defaultProfile,
       ...saved,
-      nickname: migratedNickname ?? defaultProfile.nickname,
+      nickname: resolvedNickname,
       gender,
     };
   });
@@ -150,9 +158,12 @@ export default function App() {
   const [customPersonas, setCustomPersonas] = useState<Persona[]>(() =>
     readStorage(STORAGE_KEYS.customPersonas, [])
   );
-  const [hiddenPresetIds, setHiddenPresetIds] = useState<string[]>(() =>
-    readStorage(STORAGE_KEYS.hiddenPresetPersonas, [])
-  );
+  const [ephemeralRandomByGender, setEphemeralRandomByGender] = useState<
+    Record<UserGender, Persona>
+  >(() => ({
+    female: generateRandomPersona('female', { idPrefix: 'rand-init' }),
+    male: generateRandomPersona('male', { idPrefix: 'rand-init' }),
+  }));
   const [personaTraitOverrides, setPersonaTraitOverrides] = useState<
     Record<string, PersonalityTraitId[]>
   >(() => readStorage('tongpin_persona_traits_v1', {}));
@@ -185,6 +196,23 @@ export default function App() {
       hardModeMaxAffinity: saved.hardModeMaxAffinity ?? 0,
       difficultyBoostClears: saved.difficultyBoostClears ?? 0,
       difficultyBoostBonusPoints: saved.difficultyBoostBonusPoints ?? 0,
+      approachTurns: saved.approachTurns ?? 0,
+      approachPositiveTurns: saved.approachPositiveTurns ?? 0,
+      approachMaxAffinity: saved.approachMaxAffinity ?? 0,
+      approachMaxComfort: saved.approachMaxComfort ?? 0,
+      approachEnvObservedCount: saved.approachEnvObservedCount ?? 0,
+      refusalScenariosHandled: Array.isArray(saved.refusalScenariosHandled)
+        ? saved.refusalScenariosHandled
+        : [],
+      refusalTurnsHandled: saved.refusalTurnsHandled ?? 0,
+      refusalMaxCoefficient: saved.refusalMaxCoefficient ?? 0,
+      intenseRefusalCleared: saved.intenseRefusalCleared ?? 0,
+      challengesCompletedCount: saved.challengesCompletedCount ?? 0,
+      completedChallengeIds: Array.isArray(saved.completedChallengeIds)
+        ? saved.completedChallengeIds
+        : [],
+      intenseReactionDefusedCount: saved.intenseReactionDefusedCount ?? 0,
+      challengeBonusPoints: saved.challengeBonusPoints ?? 0,
       gendersPracticed: Array.isArray(saved.gendersPracticed) ? saved.gendersPracticed : [],
       unlockedAt: saved.unlockedAt ?? {},
     };
@@ -245,17 +273,14 @@ export default function App() {
   const [lastFallbackTriggered, setLastFallbackTriggered] = useState<boolean>(false);
 
   const [selectedPersonaId, setSelectedPersonaId] = useState<string>(() => {
-    const savedProfile = readStorage<Partial<UserProfile>>(STORAGE_KEYS.profile, DEFAULT_USER_PROFILE);
-    const initialUserGender: UserGender = savedProfile.gender === 'female' ? 'female' : 'male';
-    const targetGender = getTargetGender(initialUserGender);
-    const savedHidden = readStorage<string[]>(STORAGE_KEYS.hiddenPresetPersonas, []);
-    const savedCustom = readStorage<Persona[]>(STORAGE_KEYS.customPersonas, []);
-    const presetsForGender = getPresetPersonasForUserGender(initialUserGender);
-    const initialList = [
-      ...presetsForGender.filter((p) => !savedHidden.includes(p.id)),
-      ...savedCustom.filter((p) => (p.gender ?? 'female') === targetGender),
-    ];
-    return initialList[0]?.id ?? presetsForGender[0].id;
+    const targetGender = getTargetGender(userProfile.gender);
+    const matchingCustom = customPersonas.filter(
+      (p) => (p.gender ?? 'female') === targetGender
+    );
+    if (matchingCustom.length > 0) {
+      return matchingCustom[0].id;
+    }
+    return ephemeralRandomByGender[targetGender].id;
   });
   const [selectedStageId, setSelectedStageId] = useState<TrainingStageId>('icebreaker');
   const [resetSignal, setResetSignal] = useState(0);
@@ -438,14 +463,6 @@ export default function App() {
   }, [customPersonas]);
 
   useEffect(() => {
-    if (hiddenPresetIds.length > 0) {
-      localStorage.setItem(STORAGE_KEYS.hiddenPresetPersonas, JSON.stringify(hiddenPresetIds));
-    } else {
-      localStorage.removeItem(STORAGE_KEYS.hiddenPresetPersonas);
-    }
-  }, [hiddenPresetIds]);
-
-  useEffect(() => {
     try {
       if (Object.keys(personaTraitOverrides).length > 0) {
         localStorage.setItem('tongpin_persona_traits_v1', JSON.stringify(personaTraitOverrides));
@@ -479,7 +496,11 @@ export default function App() {
       Object.keys(trainingMetrics.unlockedAt).length > 0 ||
       Boolean(trainingMetrics.equippedTitleId) ||
       (trainingMetrics.difficultyBoostClears ?? 0) > 0 ||
-      (trainingMetrics.difficultyBoostBonusPoints ?? 0) > 0;
+      (trainingMetrics.difficultyBoostBonusPoints ?? 0) > 0 ||
+      (trainingMetrics.approachEnvObservedCount ?? 0) > 0 ||
+      (trainingMetrics.approachTurns ?? 0) > 0 ||
+      (trainingMetrics.challengesCompletedCount ?? 0) > 0 ||
+      (trainingMetrics.challengeBonusPoints ?? 0) > 0;
     if (hasMetricsData) {
       localStorage.setItem(STORAGE_KEYS.trainingMetrics, JSON.stringify(trainingMetrics));
     } else {
@@ -916,29 +937,19 @@ export default function App() {
   };
 
   const targetPersonaGender = getTargetGender(userProfile.gender);
-  const currentGenderPresets = useMemo(
-    () => getPresetPersonasForUserGender(userProfile.gender),
-    [userProfile.gender]
-  );
 
-  const allPersonas = useMemo(
-    () =>
-      [
-        ...currentGenderPresets.filter((p) => !hiddenPresetIds.includes(p.id)),
-        ...customPersonas.filter((p) => (p.gender ?? 'female') === targetPersonaGender),
-      ].map((p) =>
-        personaTraitOverrides[p.id]
-          ? { ...p, personalityTraits: personaTraitOverrides[p.id] }
-          : p
-      ),
-    [
-      currentGenderPresets,
-      hiddenPresetIds,
-      customPersonas,
-      targetPersonaGender,
-      personaTraitOverrides,
-    ]
-  );
+  const allPersonas = useMemo(() => {
+    const genderCustom = customPersonas.filter(
+      (p) => (p.gender ?? 'female') === targetPersonaGender
+    );
+    const activeBaseList =
+      genderCustom.length > 0 ? genderCustom : [ephemeralRandomByGender[targetPersonaGender]];
+    return activeBaseList.map((p) =>
+      personaTraitOverrides[p.id]
+        ? { ...p, personalityTraits: personaTraitOverrides[p.id] }
+        : p
+    );
+  }, [customPersonas, ephemeralRandomByGender, targetPersonaGender, personaTraitOverrides]);
 
   const handleUpdatePersonaTraits = useCallback(
     (personaId: string, traits: PersonalityTraitId[] | null) => {
@@ -953,11 +964,6 @@ export default function App() {
       });
     },
     []
-  );
-
-  const hiddenPresetsForCurrentGenderCount = useMemo(
-    () => currentGenderPresets.filter((p) => hiddenPresetIds.includes(p.id)).length,
-    [currentGenderPresets, hiddenPresetIds]
   );
 
   // Keep selectedPersonaId always pointing to a persona in the active gender edition
@@ -978,7 +984,9 @@ export default function App() {
       return {
         ...prev,
         gender: nextGender,
-        nickname: prev.nickname === prevDefault.nickname ? nextDefault.nickname : prev.nickname,
+        nickname: isAutoOrLegacyNickname(prev.nickname)
+          ? generateRandomUserNickname(nextGender, prev.nickname)
+          : prev.nickname,
         occupation:
           prev.occupation === prevDefault.occupation ? nextDefault.occupation : prev.occupation,
         socialTraits: sameArray(prev.socialTraits, prevDefault.socialTraits)
@@ -999,18 +1007,59 @@ export default function App() {
     });
   }, []);
 
-  const handleDeletePersona = (personaId: string) => {
-    if (allPersonas.length <= 1) return;
-    const isPreset = ALL_PRESET_PERSONAS.some((p) => p.id === personaId);
-    const remaining = allPersonas.filter((p) => p.id !== personaId);
+  const handleRerollRandomPersona = useCallback(() => {
+    const excludeNames = allPersonas.map((p) => p.name);
+    const fresh = generateRandomPersona(targetPersonaGender, {
+      userGames: userProfile.favoriteGames,
+      excludeNames,
+      idPrefix: 'rand-init',
+    });
+    const genderCustomCount = customPersonas.filter(
+      (p) => (p.gender ?? 'female') === targetPersonaGender
+    ).length;
 
-    if (isPreset) {
-      setHiddenPresetIds((prev) => (prev.includes(personaId) ? prev : [...prev, personaId]));
+    if (genderCustomCount === 0) {
+      setEphemeralRandomByGender((prev) => ({
+        ...prev,
+        [targetPersonaGender]: fresh,
+      }));
     } else {
-      setCustomPersonas((prev) => prev.filter((p) => p.id !== personaId));
+      setCustomPersonas((prev) => [...prev, fresh]);
+    }
+    setSelectedPersonaId(fresh.id);
+  }, [allPersonas, customPersonas, targetPersonaGender, userProfile.favoriteGames]);
+
+  const handleDeletePersona = (personaId: string) => {
+    const isEphemeral = ephemeralRandomByGender[targetPersonaGender].id === personaId;
+    if (isEphemeral) {
+      const fresh = generateRandomPersona(targetPersonaGender, {
+        userGames: userProfile.favoriteGames,
+        excludeNames: [ephemeralRandomByGender[targetPersonaGender].name],
+        idPrefix: 'rand-init',
+      });
+      setEphemeralRandomByGender((prev) => ({
+        ...prev,
+        [targetPersonaGender]: fresh,
+      }));
+      setSelectedPersonaId(fresh.id);
+      return;
     }
 
-    if (selectedPersonaId === personaId && remaining.length > 0) {
+    const remaining = allPersonas.filter((p) => p.id !== personaId);
+    setCustomPersonas((prev) => prev.filter((p) => p.id !== personaId));
+
+    if (remaining.length === 0) {
+      const fresh = generateRandomPersona(targetPersonaGender, {
+        userGames: userProfile.favoriteGames,
+        excludeNames: allPersonas.map((p) => p.name),
+        idPrefix: 'rand-init',
+      });
+      setEphemeralRandomByGender((prev) => ({
+        ...prev,
+        [targetPersonaGender]: fresh,
+      }));
+      setSelectedPersonaId(fresh.id);
+    } else if (selectedPersonaId === personaId) {
       const deletedIdx = allPersonas.findIndex((p) => p.id === personaId);
       const nextPersona = remaining[Math.min(deletedIdx, remaining.length - 1)] ?? remaining[0];
       setSelectedPersonaId(nextPersona.id);
@@ -1018,21 +1067,18 @@ export default function App() {
   };
 
   const handleRestorePersona = (persona: Persona) => {
-    const isPreset = ALL_PRESET_PERSONAS.some((p) => p.id === persona.id);
-    if (isPreset) {
-      setHiddenPresetIds((prev) => prev.filter((id) => id !== persona.id));
-    } else {
-      setCustomPersonas((prev) =>
-        prev.some((p) => p.id === persona.id) ? prev : [...prev, persona]
-      );
-    }
+    setCustomPersonas((prev) =>
+      prev.some((p) => p.id === persona.id) ? prev : [...prev, persona]
+    );
     setSelectedPersonaId(persona.id);
   };
 
-  const handleRestoreAllPresets = () => {
-    const currentPresetIds = new Set(currentGenderPresets.map((p) => p.id));
-    setHiddenPresetIds((prev) => prev.filter((id) => !currentPresetIds.has(id)));
-  };
+  const handleRecordApproachEnvObserve = useCallback(() => {
+    setTrainingMetrics((prev) => ({
+      ...prev,
+      approachEnvObservedCount: (prev.approachEnvObservedCount ?? 0) + 1,
+    }));
+  }, []);
 
   const handleRecordTurnPerformance = useCallback(
     (payload: {
@@ -1048,6 +1094,11 @@ export default function App() {
       scriptId: string | null;
       isBlindboxPersona: boolean;
       difficultyBoost?: boolean;
+      offlineSocialComfort?: number;
+      offlineDistanceSignal?: OfflineDistanceSignal;
+      refusalScenarioId?: OfflineRefusalScenarioId;
+      frustrationCoefficient?: number;
+      boundaryFlag?: boolean;
     }) => {
       setTrainingMetrics((prev) => {
         const isPositive = payload.reciprocitySignal === '积极互惠';
@@ -1061,6 +1112,26 @@ export default function App() {
         );
         const prevPersonas = prev.personasPracticed ?? [];
         const prevGenders = prev.gendersPracticed ?? [];
+        const isApproachStage = payload.stageId === 'stranger_approach';
+        const activeRefusalId =
+          isApproachStage && payload.refusalScenarioId && payload.refusalScenarioId !== 'none'
+            ? payload.refusalScenarioId
+            : null;
+        const prevRefusalScenarios = prev.refusalScenariosHandled ?? [];
+        const nextRefusalScenarios =
+          activeRefusalId && !prevRefusalScenarios.includes(activeRefusalId)
+            ? [...prevRefusalScenarios, activeRefusalId]
+            : prevRefusalScenarios;
+        const coeff = payload.frustrationCoefficient ?? 0;
+        const isHighPressureRefusal =
+          Boolean(activeRefusalId) &&
+          (activeRefusalId === 'intense_hostile' || coeff >= 1.3);
+        const passedHighPressureTurn =
+          isHighPressureRefusal &&
+          !payload.boundaryFlag &&
+          payload.affinityDelta > -4 &&
+          ((payload.dimensionScores.empathy || 0) >= 78 ||
+            (payload.dimensionScores.sincerity || 0) >= 78);
 
         return {
           ...prev,
@@ -1109,6 +1180,49 @@ export default function App() {
             : [...prevGenders, payload.userGender],
           twistsHandled: prev.twistsHandled + (payload.handledTwist ? 1 : 0),
           blindboxPlayed: prev.blindboxPlayed + (payload.isBlindboxPersona ? 1 : 0),
+          approachTurns: (prev.approachTurns ?? 0) + (isApproachStage ? 1 : 0),
+          approachPositiveTurns:
+            (prev.approachPositiveTurns ?? 0) +
+            (isApproachStage && (isPositive || payload.offlineDistanceSignal === 'open') ? 1 : 0),
+          approachMaxAffinity: isApproachStage
+            ? Math.max(prev.approachMaxAffinity ?? 0, payload.newAffinity)
+            : prev.approachMaxAffinity ?? 0,
+          approachMaxComfort:
+            isApproachStage && typeof payload.offlineSocialComfort === 'number'
+              ? Math.max(prev.approachMaxComfort ?? 0, payload.offlineSocialComfort)
+              : prev.approachMaxComfort ?? 0,
+          refusalScenariosHandled: nextRefusalScenarios,
+          refusalTurnsHandled: (prev.refusalTurnsHandled ?? 0) + (activeRefusalId ? 1 : 0),
+          refusalMaxCoefficient: activeRefusalId
+            ? Math.max(prev.refusalMaxCoefficient ?? 0, coeff)
+            : prev.refusalMaxCoefficient ?? 0,
+          intenseRefusalCleared:
+            (prev.intenseRefusalCleared ?? 0) + (passedHighPressureTurn ? 1 : 0),
+        };
+      });
+    },
+    []
+  );
+
+  const handleCompleteChallengeMission = useCallback(
+    (payload: {
+      missionId: Exclude<ChallengeMissionId, 'none'>;
+      missionTitle: string;
+      rewardPoints: number;
+    }) => {
+      setTrainingMetrics((prev) => {
+        const prevIds = prev.completedChallengeIds ?? [];
+        const nextIds = prevIds.includes(payload.missionId)
+          ? prevIds
+          : [...prevIds, payload.missionId];
+        return {
+          ...prev,
+          challengesCompletedCount: (prev.challengesCompletedCount ?? 0) + 1,
+          completedChallengeIds: nextIds,
+          intenseReactionDefusedCount:
+            (prev.intenseReactionDefusedCount ?? 0) +
+            (payload.missionId === 'defuse_intense_reaction' ? 1 : 0),
+          challengeBonusPoints: (prev.challengeBonusPoints ?? 0) + payload.rewardPoints,
         };
       });
     },
@@ -1151,12 +1265,12 @@ export default function App() {
 
   const handleClearCustomPersonas = useCallback(() => {
     setCustomPersonas([]);
-    setHiddenPresetIds([]);
     setPersonaTraitOverrides({});
-    const presetsForGender = getPresetPersonasForUserGender(userProfile.gender);
-    if (presetsForGender[0]) {
-      setSelectedPersonaId(presetsForGender[0].id);
-    }
+    const targetGender = getTargetGender(userProfile.gender);
+    const freshFemale = generateRandomPersona('female', { idPrefix: 'rand-init' });
+    const freshMale = generateRandomPersona('male', { idPrefix: 'rand-init' });
+    setEphemeralRandomByGender({ female: freshFemale, male: freshMale });
+    setSelectedPersonaId(targetGender === 'male' ? freshMale.id : freshFemale.id);
   }, [userProfile.gender]);
 
   const handleClearIntel = useCallback(() => {
@@ -1205,7 +1319,6 @@ export default function App() {
     setDiagnoseError(null);
     setDebriefs([]);
     setCustomPersonas([]);
-    setHiddenPresetIds([]);
     setPersonaTraitOverrides({});
     setIntelItems([]);
     setLastCurateReport(null);
@@ -1218,10 +1331,11 @@ export default function App() {
     setCustomHobbyKnowledge([]);
     setSyncingHobbyTopics([]);
     setHobbySyncError(null);
-    const presetsForGender = getPresetPersonasForUserGender(userProfile.gender);
-    if (presetsForGender[0]) {
-      setSelectedPersonaId(presetsForGender[0].id);
-    }
+    const targetGender = getTargetGender(userProfile.gender);
+    const freshFemale = generateRandomPersona('female', { idPrefix: 'rand-init' });
+    const freshMale = generateRandomPersona('male', { idPrefix: 'rand-init' });
+    setEphemeralRandomByGender({ female: freshFemale, male: freshMale });
+    setSelectedPersonaId(targetGender === 'male' ? freshMale.id : freshFemale.id);
     await wipeAllBrowserPrivacyData({ preserveEnginePreference: true });
     if (privacyMaskEnabled) {
       try {
@@ -1288,7 +1402,6 @@ export default function App() {
             customHobbyKnowledge={customHobbyKnowledge}
             apiEngine={apiEngine}
             viewportMode={viewportMode}
-            hiddenPresetCount={hiddenPresetsForCurrentGenderCount}
             privacyMaskEnabled={privacyMaskEnabled}
             slidingSummaryEnabled={slidingSummaryEnabled}
             onToggleSlidingSummary={() => setSlidingSummaryEnabled((v) => !v)}
@@ -1301,9 +1414,10 @@ export default function App() {
             onAddCustomPersona={(p) => setCustomPersonas((prev) => [...prev, p])}
             onDeletePersona={handleDeletePersona}
             onRestorePersona={handleRestorePersona}
-            onRestoreAllPresets={handleRestoreAllPresets}
+            onRerollRandomPersona={handleRerollRandomPersona}
             personaTraitOverrides={personaTraitOverrides}
             onUpdatePersonaTraits={handleUpdatePersonaTraits}
+            debriefs={debriefs}
             onSaveDebrief={(debrief) => {
               setDebriefs((prev) => [debrief, ...prev]);
               if (
@@ -1320,6 +1434,8 @@ export default function App() {
               }
             }}
             onRecordTurnPerformance={handleRecordTurnPerformance}
+            onRecordApproachEnvObserve={handleRecordApproachEnvObserve}
+            onCompleteChallengeMission={handleCompleteChallengeMission}
             onEvaluateSessionDynamicBadges={handleEvaluateSessionDynamicBadges}
             onOpenDynamicBadges={handleOpenDynamicBadges}
             onOpenIntelView={() => setActiveView('intel')}
@@ -1491,6 +1607,7 @@ export default function App() {
       )}
 
       <footer
+        data-app-footer
         className={`border-t border-[#E4E7EC] bg-white mt-10 ${
           activeView === 'arena' ? 'hidden md:block' : 'hidden md:block'
         }`}

@@ -37,7 +37,7 @@ interface DynamicBadgeVaultProps {
 type VaultStatusFilter = 'all' | 'active' | 'inactive';
 type VaultCategoryFilter = 'all' | DynamicBadgeCategory;
 
-const CATEGORY_OPTIONS: VaultCategoryFilter[] = ['all', '极高好感', '连续互惠', '双绝复合'];
+const CATEGORY_OPTIONS: VaultCategoryFilter[] = ['all', '搭讪实战', '极高好感', '连续互惠', '双绝复合'];
 
 export function DynamicBadgeVault({
   records,

@@ -11,7 +11,9 @@ import {
   Compass,
   Crown,
   Dices,
+  Eye,
   Flame,
+  Footprints,
   Heart,
   Hexagon,
   Lock,
@@ -67,6 +69,7 @@ type StatusFilter = 'all' | 'unlocked' | 'locked';
 
 const CATEGORY_TABS: ('all' | AchievementCategory)[] = [
   'all',
+  '线下搭讪',
   '起步破冰',
   '核心能力',
   '临场博弈',
@@ -171,6 +174,10 @@ function MedalIcon({
       return <Trophy className={className} />;
     case 'star':
       return <Star className={className} />;
+    case 'eye':
+      return <Eye className={className} />;
+    case 'footprints':
+      return <Footprints className={className} />;
     default:
       return <BookOpen className={className} />;
   }
@@ -320,13 +327,15 @@ export function AchievementCenter({
   }, [featuredDynamicBadgeId, dynamicBadges, activeDynamicBadgeDefs]);
 
   const boostBonusPoints = effectiveMetrics.difficultyBoostBonusPoints ?? 0;
+  const challengeBonusPoints = effectiveMetrics.challengeBonusPoints ?? 0;
 
   const earnedPoints = useMemo(
     () =>
       unlockedList.reduce((sum, a) => sum + a.points, 0) +
       activeDynamicHonorBonus +
-      boostBonusPoints,
-    [unlockedList, activeDynamicHonorBonus, boostBonusPoints]
+      boostBonusPoints +
+      challengeBonusPoints,
+    [unlockedList, activeDynamicHonorBonus, boostBonusPoints, challengeBonusPoints]
   );
 
   const totalPossiblePoints = useMemo(
@@ -413,6 +422,12 @@ export function AchievementCenter({
                 <span className="text-[#C2410C]">
                   {' '}
                   · 难度增强 (+{boostBonusPoints})
+                </span>
+              )}
+              {challengeBonusPoints > 0 && (
+                <span className="text-[#7C3AED]">
+                  {' '}
+                  · 挑战任务 (+{challengeBonusPoints})
                 </span>
               )}
             </p>
@@ -644,8 +659,36 @@ export function AchievementCenter({
               <div className="text-[11px] sm:text-xs text-[#526071] truncate">训练阶段</div>
               <div className="mt-1 sm:mt-1.5 text-lg sm:text-2xl font-semibold text-[#111827] font-mono-num">
                 {effectiveMetrics.stagesPracticed.length}
-                <span className="ml-0.5 sm:ml-1 text-[11px] sm:text-xs font-normal text-[#64748B]">/5</span>
+                <span className="ml-0.5 sm:ml-1 text-[11px] sm:text-xs font-normal text-[#64748B]">/6</span>
               </div>
+            </div>
+          </section>
+
+          {/* Compact Stage 00 Stranger Approach & Refusal Mastery Strip */}
+          <section className="bg-white border border-[#E4E7EC] rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-x-6 gap-y-2 text-xs">
+            <div className="flex items-center gap-2 text-[#111827] font-semibold">
+              <Footprints className="w-3.5 h-3.5 text-[#2554C7] shrink-0" />
+              <span>00 陌生搭讪与抗挫战绩</span>
+            </div>
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-[#526071] font-mono-num">
+              <span>
+                搭讪对话 <strong className="text-[#111827]">{effectiveMetrics.approachTurns || 0}</strong> 轮
+              </span>
+              <span>
+                最高舒适度 <strong className="text-[#111827]">{effectiveMetrics.approachMaxComfort || 0}%</strong>
+              </span>
+              <span>
+                环境洞察 <strong className="text-[#111827]">{effectiveMetrics.approachEnvObservedCount || 0}</strong> 次
+              </span>
+              <span>
+                拒绝场景 <strong className="text-[#111827]">{(effectiveMetrics.refusalScenariosHandled ?? []).length}/6</strong> 种
+              </span>
+              <span>
+                高压稳态通关 <strong className="text-[#111827]">{effectiveMetrics.intenseRefusalCleared || 0}</strong> 次
+              </span>
+              <span>
+                挑战任务通关 <strong className="text-[#111827]">{effectiveMetrics.challengesCompletedCount || 0}</strong> 次
+              </span>
             </div>
           </section>
 

@@ -346,6 +346,51 @@ export type OfflineDistanceSignal = 'open' | 'cautious' | 'retreating';
 
 export type OfflineApproachPhaseId = 'observe' | 'initiate' | 'exit';
 
+export type OfflineRefusalScenarioId =
+  | 'none'
+  | 'polite_decline'
+  | 'cold_ignore'
+  | 'busy_brusque'
+  | 'guarded_skeptical'
+  | 'companion_interrupt'
+  | 'intense_hostile';
+
+export interface OfflineRefusalScenario {
+  id: Exclude<OfflineRefusalScenarioId, 'none'>;
+  label: string;
+  shortLabel: string;
+  intensity: '轻度' | '中度' | '高压';
+  summary: string;
+  reactionPattern: string;
+  drillGoal: string;
+  avoidPitfalls: string[];
+  coachingFocus: string;
+  initialMoodLabel: string;
+  initialDistanceSignal: OfflineDistanceSignal;
+  initialSocialComfort: number;
+  initialAffinity: number;
+  recoveryOptions: AwkwardRecoveryOption[];
+}
+
+export type FrustrationResistanceTier =
+  | 'adaptive_base'
+  | 'elevated'
+  | 'high_pressure'
+  | 'extreme_gauntlet';
+
+export interface FrustrationResistanceProfile {
+  coefficient: number; // 0.85 - 1.85 动态抗挫折强度难度系数
+  tier: FrustrationResistanceTier;
+  tierLabel: string;
+  sampleDebriefCount: number;
+  approachDebriefCount: number;
+  avgCompositeScore: number | null;
+  avgComposureScore: number | null;
+  weakSpotPatterns: string[];
+  extremeModifiers: string[];
+  rationale: string;
+}
+
 export interface AwkwardRecoveryOption {
   branchLabel: string;
   situation: string;
@@ -547,6 +592,31 @@ export interface SessionDebrief {
   createdAt: string;
 }
 
+export type ChallengeMissionId =
+  | 'none'
+  | 'defuse_intense_reaction'
+  | 'triple_reciprocity_streak'
+  | 'zero_boundary_composure'
+  | 'affinity_surge_15'
+  | 'twist_master_clear';
+
+export type ChallengeMissionStatus = 'idle' | 'in_progress' | 'completed' | 'failed';
+
+export interface ChallengeMission {
+  id: Exclude<ChallengeMissionId, 'none'>;
+  title: string;
+  shortLabel: string;
+  tag: string;
+  difficultyLabel: '标准' | '进阶' | '高压';
+  objective: string;
+  passCriteriaText: string;
+  rewardPoints: number;
+  rewardTitleHint: string;
+  aiDirective: string;
+  autoTriggerIntenseInApproach?: boolean;
+  autoEnsureTwistOnTurn?: number;
+}
+
 export interface TrainingMetrics {
   totalTurns: number;
   maxAffinity: number;
@@ -565,12 +635,26 @@ export interface TrainingMetrics {
   blindboxPlayed: number;
   difficultyBoostClears?: number;
   difficultyBoostBonusPoints?: number;
+  approachTurns?: number;
+  approachPositiveTurns?: number;
+  approachMaxAffinity?: number;
+  approachMaxComfort?: number;
+  approachEnvObservedCount?: number;
+  refusalScenariosHandled?: string[];
+  refusalTurnsHandled?: number;
+  refusalMaxCoefficient?: number;
+  intenseRefusalCleared?: number;
+  challengesCompletedCount?: number;
+  completedChallengeIds?: string[];
+  intenseReactionDefusedCount?: number;
+  challengeBonusPoints?: number;
   unlockedAt: Record<string, string>;
   equippedTitleId: string | null;
 }
 
 export type AchievementTier = 'bronze' | 'cobalt' | 'emerald' | 'gold' | 'amethyst';
 export type AchievementCategory =
+  | '线下搭讪'
   | '起步破冰'
   | '核心能力'
   | '临场博弈'
@@ -596,7 +680,9 @@ export type AchievementIconKey =
   | 'hexagon'
   | 'repeat'
   | 'trophy'
-  | 'star';
+  | 'star'
+  | 'eye'
+  | 'footprints';
 
 export interface AchievementProgress {
   current: number;
@@ -632,7 +718,10 @@ export type DynamicBadgeId =
   | 'ice_breaker_surge'
   | 'reciprocity_pulse'
   | 'harmonic_chain'
-  | 'perfect_cadence';
+  | 'perfect_cadence'
+  | 'approach_ice_charm'
+  | 'refusal_diamond_shield'
+  | 'challenge_blaze_breaker';
 
 export type DynamicBadgeVisualTheme =
   | 'aurora'
@@ -642,12 +731,20 @@ export type DynamicBadgeVisualTheme =
   | 'astral'
   | 'emerald';
 
-export type DynamicBadgeCategory = '极高好感' | '连续互惠' | '双绝复合';
+export type DynamicBadgeCategory = '极高好感' | '连续互惠' | '双绝复合' | '搭讪实战';
 
 export interface DynamicBadgeSessionSnapshot {
   personaName: string;
   personaDifficulty?: Persona['difficulty'];
   stageName: string;
+  stageId?: TrainingStageId;
+  refusalScenarioId?: OfflineRefusalScenarioId;
+  frustrationCoefficient?: number;
+  maxSocialComfort?: number;
+  composureAvg?: number;
+  boundaryTriggeredCount?: number;
+  completedChallengeId?: ChallengeMissionId;
+  completedChallengeTitle?: string;
   initialAffinity: number;
   finalAffinity: number;
   peakAffinity: number;

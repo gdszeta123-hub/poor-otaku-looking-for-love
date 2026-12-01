@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronUp,
   Compass,
+  Dices,
   ExternalLink,
   FileDown,
   FileText,
@@ -29,6 +30,10 @@ import {
   HERO_SCENE_IMAGE,
   getDefaultProfileForGender,
 } from '../data/presets';
+import {
+  generateRandomUserNickname,
+  isAutoOrLegacyNickname,
+} from '../data/randomIdentity';
 import type {
   HobbyKnowledgeEntry,
   ProfileDiagnosis,
@@ -240,7 +245,9 @@ export function ProfileStudio({
     const updated: UserProfile = {
       ...draft,
       gender: nextGender,
-      nickname: draft.nickname === prevDefault.nickname ? nextDefault.nickname : draft.nickname,
+      nickname: isAutoOrLegacyNickname(draft.nickname)
+        ? generateRandomUserNickname(nextGender, draft.nickname)
+        : draft.nickname,
       occupation:
         draft.occupation === prevDefault.occupation ? nextDefault.occupation : draft.occupation,
       socialTraits: sameArray(draft.socialTraits, prevDefault.socialTraits)
@@ -685,7 +692,7 @@ export function ProfileStudio({
                   {!isFemaleUser && <Check className="w-4 h-4 text-[#2554C7] shrink-0" />}
                 </div>
                 <p className="hidden sm:block mt-1 text-xs text-[#526071] leading-relaxed">
-                  匹配女性预设与随机盲盒对象，重点演练破冰自然度、去说教感、情绪价值与线下约会推进。
+                  匹配随机生成与自定义女性对象，重点演练破冰自然度、去说教感、情绪价值与线下约会推进。
                 </p>
                 <p className="sm:hidden mt-0.5 text-[11px] text-[#526071]">模拟女性对象</p>
               </button>
@@ -711,7 +718,7 @@ export function ProfileStudio({
                   {isFemaleUser && <Check className="w-4 h-4 text-[#2554C7] shrink-0" />}
                 </div>
                 <p className="hidden sm:block mt-1 text-xs text-[#526071] leading-relaxed">
-                  匹配男性预设与随机盲盒对象，重点演练松弛表达、识别真诚信号、边界沟通与双向推进。
+                  匹配随机生成与自定义男性对象，重点演练松弛表达、识别真诚信号、边界沟通与双向推进。
                 </p>
                 <p className="sm:hidden mt-0.5 text-[11px] text-[#526071]">模拟男性对象</p>
               </button>
@@ -720,16 +727,35 @@ export function ProfileStudio({
 
           {/* Basic Info Grid — crisp 2-col on mobile & desktop, 44px touch height, 16px mobile font to prevent iOS zoom */}
           <div className="grid grid-cols-2 gap-3 sm:gap-4">
-            <label className="block">
-              <span className="text-xs font-medium text-[#344054]">网名 / 称呼</span>
+            <div className="block">
+              <div className="flex items-center justify-between gap-1.5">
+                <label htmlFor="profile-nickname-input" className="text-xs font-medium text-[#344054]">
+                  网名 / 称呼
+                </label>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setDraft((prev) => ({
+                      ...prev,
+                      nickname: generateRandomUserNickname(prev.gender, prev.nickname),
+                    }))
+                  }
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-[#2554C7] hover:text-[#1D429E] whitespace-nowrap cursor-pointer"
+                  title="随机生成一个新昵称"
+                >
+                  <Dices className="w-3 h-3" />
+                  随机昵称
+                </button>
+              </div>
               <input
+                id="profile-nickname-input"
                 type="text"
                 value={draft.nickname}
-                placeholder={isFemaleUser ? '如：桃汽云雀' : '如：星野零'}
+                placeholder="输入昵称或点上方随机"
                 onChange={(e) => setDraft({ ...draft, nickname: e.target.value })}
                 className="mt-1.5 w-full px-3 py-2.5 sm:py-2 min-h-[44px] sm:min-h-0 text-base sm:text-sm bg-[#F7F8FA] border border-[#E4E7EC] rounded-lg focus:outline-none focus:border-[#2554C7] focus:bg-white"
               />
-            </label>
+            </div>
 
             <label className="block">
               <span className="text-xs font-medium text-[#344054]">年龄</span>

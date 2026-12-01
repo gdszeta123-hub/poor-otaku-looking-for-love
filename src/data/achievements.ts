@@ -32,6 +32,19 @@ export const DEFAULT_TRAINING_METRICS: TrainingMetrics = {
   blindboxPlayed: 0,
   difficultyBoostClears: 0,
   difficultyBoostBonusPoints: 0,
+  approachTurns: 0,
+  approachPositiveTurns: 0,
+  approachMaxAffinity: 0,
+  approachMaxComfort: 0,
+  approachEnvObservedCount: 0,
+  refusalScenariosHandled: [],
+  refusalTurnsHandled: 0,
+  refusalMaxCoefficient: 0,
+  intenseRefusalCleared: 0,
+  challengesCompletedCount: 0,
+  completedChallengeIds: [],
+  intenseReactionDefusedCount: 0,
+  challengeBonusPoints: 0,
   unlockedAt: {},
   equippedTitleId: null,
 };
@@ -116,6 +129,15 @@ export function getEffectiveMetrics(
     0
   );
 
+  const approachDebriefs = debriefs.filter(
+    (d) => resolveStageIdFromName(d.stageName) === 'stranger_approach'
+  );
+  const debriefApproachTurns = approachDebriefs.reduce((sum, d) => sum + (d.turnsCount || 0), 0);
+  const debriefApproachMaxAffinity = approachDebriefs.reduce(
+    (max, d) => Math.max(max, d.finalAffinity || 0),
+    0
+  );
+
   return {
     ...DEFAULT_TRAINING_METRICS,
     ...metrics,
@@ -140,6 +162,23 @@ export function getEffectiveMetrics(
       metrics.difficultyBoostBonusPoints || 0,
       debriefBoostBonus
     ),
+    approachTurns: Math.max(metrics.approachTurns || 0, debriefApproachTurns),
+    approachPositiveTurns: metrics.approachPositiveTurns || 0,
+    approachMaxAffinity: Math.max(metrics.approachMaxAffinity || 0, debriefApproachMaxAffinity),
+    approachMaxComfort: metrics.approachMaxComfort || 0,
+    approachEnvObservedCount: metrics.approachEnvObservedCount || 0,
+    refusalScenariosHandled: Array.isArray(metrics.refusalScenariosHandled)
+      ? metrics.refusalScenariosHandled
+      : [],
+    refusalTurnsHandled: metrics.refusalTurnsHandled || 0,
+    refusalMaxCoefficient: metrics.refusalMaxCoefficient || 0,
+    intenseRefusalCleared: metrics.intenseRefusalCleared || 0,
+    challengesCompletedCount: metrics.challengesCompletedCount || 0,
+    completedChallengeIds: Array.isArray(metrics.completedChallengeIds)
+      ? metrics.completedChallengeIds
+      : [],
+    intenseReactionDefusedCount: metrics.intenseReactionDefusedCount || 0,
+    challengeBonusPoints: metrics.challengeBonusPoints || 0,
     unlockedAt: metrics.unlockedAt ?? {},
   };
 }
@@ -652,6 +691,245 @@ export const ACHIEVEMENT_CATALOG: AchievementDefinition[] = [
         target,
         unit: '分',
         unlocked: (eff.maxAffinity || 0) >= target,
+      };
+    },
+  },
+  // ==================== Stage 00 线下搭讪 & 拒绝应变专属成就与称号 ====================
+  {
+    id: 'approach_first_step',
+    title: '破阵搭讪者',
+    subtitle: '走出站桩犹豫，勇敢在陌生现场迈出第一步',
+    description:
+      '在「00. 陌生搭讪」阶段面对素不相识的同好自然发出第一句开场，克服最初的靠近焦虑，解锁专属称号「破阵搭讪者」。',
+    requirementText: '在「00. 陌生搭讪」阶段累计完成 1 轮现场破冰对话',
+    category: '线下搭讪',
+    tier: 'bronze',
+    tierLabel: '入门勋章',
+    points: 35,
+    attributeTag: '现场破局',
+    traitPerk: '迈出第一步 · 告别站桩犹豫',
+    iconKey: 'footprints',
+    evaluate: (metrics, debriefs) => {
+      const eff = getEffectiveMetrics(metrics, debriefs);
+      const turns = eff.approachTurns || 0;
+      const target = 1;
+      return {
+        current: Math.min(target, turns),
+        target,
+        unit: '轮',
+        unlocked: turns >= target,
+      };
+    },
+  },
+  {
+    id: 'approach_env_scout',
+    title: '现场洞察眼',
+    subtitle: '善用周边细节与场景锚点，拒绝生硬硬搭',
+    description:
+      '学会先观察现场周边、挂件或氛围切入点再开口，让搭话像日常偶遇一样自然低压力，解锁专属称号「现场洞察眼」。',
+    requirementText: '在搭讪阶段使用 2 次「观察环境」（或累计完成 5 轮搭讪对话）',
+    category: '线下搭讪',
+    tier: 'bronze',
+    tierLabel: '进阶勋章',
+    points: 50,
+    attributeTag: '场景锚定',
+    traitPerk: '细节切入 · 绝不凭空拦路',
+    iconKey: 'eye',
+    evaluate: (metrics, debriefs) => {
+      const eff = getEffectiveMetrics(metrics, debriefs);
+      const observed = eff.approachEnvObservedCount || 0;
+      const turns = eff.approachTurns || 0;
+      const unlocked = observed >= 2 || turns >= 5;
+      return {
+        current: unlocked ? 2 : Math.min(2, observed),
+        target: 2,
+        unit: '次',
+        unlocked,
+      };
+    },
+  },
+  {
+    id: 'approach_comfort_master',
+    title: '松弛搭话师',
+    subtitle: '守住物理与心理分寸，让陌生人迅速卸下防备',
+    description:
+      '在线下搭讪演练中展现出优秀的肢体分寸与零压语气，让陌生对象的现场舒适度迅速攀升至放松区间，解锁专属称号「松弛搭话师」。',
+    requirementText: '搭讪阶段让对方现场舒适度 ≥ 75%（或搭讪好感度 ≥ 58 分）',
+    category: '线下搭讪',
+    tier: 'emerald',
+    tierLabel: '专精勋章',
+    points: 85,
+    attributeTag: '零压分寸',
+    traitPerk: '松弛磁场 · 迅速融化初见防备',
+    iconKey: 'smile',
+    evaluate: (metrics, debriefs) => {
+      const eff = getEffectiveMetrics(metrics, debriefs);
+      const comfort = eff.approachMaxComfort || 0;
+      const aff = eff.approachMaxAffinity || 0;
+      const unlocked = comfort >= 75 || aff >= 58;
+      return {
+        current: unlocked ? 75 : Math.min(75, comfort),
+        target: 75,
+        unit: '%',
+        unlocked,
+      };
+    },
+  },
+  {
+    id: 'refusal_poise_keeper',
+    title: '体面退场官',
+    subtitle: '被婉拒不玻璃心、不纠缠，留下清爽大方背影',
+    description:
+      '直面真实社交中的礼貌婉拒、冷淡无视或急促敷衍，依然稳住情绪、尊重边界并体面退场，解锁专属称号「体面退场官」。',
+    requirementText: '在搭讪拒绝反应模拟中完成 3 轮应对（或体验 ≥ 2 种拒绝场景）',
+    category: '线下搭讪',
+    tier: 'cobalt',
+    tierLabel: '专精勋章',
+    points: 90,
+    attributeTag: '体面边界',
+    traitPerk: '被拒不慌 · 洒脱收场显风度',
+    iconKey: 'shield',
+    evaluate: (metrics, debriefs) => {
+      const eff = getEffectiveMetrics(metrics, debriefs);
+      const refusalTurns = eff.refusalTurnsHandled || 0;
+      const scenarioCount = (eff.refusalScenariosHandled ?? []).length;
+      const unlocked = refusalTurns >= 3 || scenarioCount >= 2;
+      return {
+        current: unlocked ? 3 : Math.min(3, refusalTurns),
+        target: 3,
+        unit: '轮',
+        unlocked,
+      };
+    },
+  },
+  {
+    id: 'refusal_spectrum_walker',
+    title: '百变应变王',
+    subtitle: '历经多种拒绝场合，练就临场随机应变本能',
+    description:
+      '系统演练礼貌婉拒、漠然无视、急促敷衍、防备警惕、同伴打断与激烈反感等多种真实拒绝场景，面对任何临场反应都能从容接招。',
+    requirementText: '累计演练 ≥ 4 种不同搭讪拒绝反应场景',
+    category: '线下搭讪',
+    tier: 'gold',
+    tierLabel: '典藏勋章',
+    points: 140,
+    attributeTag: '临场应变',
+    traitPerk: '全谱系抗挫 · 各类拒绝自如化解',
+    iconKey: 'compass',
+    evaluate: (metrics, debriefs) => {
+      const eff = getEffectiveMetrics(metrics, debriefs);
+      const count = (eff.refusalScenariosHandled ?? []).length;
+      const target = 4;
+      return {
+        current: Math.min(target, count),
+        target,
+        unit: '种',
+        unlocked: count >= target,
+      };
+    },
+  },
+  {
+    id: 'refusal_iron_composure',
+    title: '铁血抗压传奇',
+    subtitle: '极端社交拒绝与高压系数下依然不动如山',
+    description:
+      '在「激烈反感」或动态抗挫折强度 ≥ x1.30 的高压拒绝演练中，做到不辩解、不回怼、零越界且展现顶级情绪稳态，斩获搭讪传奇称号。',
+    requirementText: '在激烈反感或高压抗挫系数（≥ x1.30）下稳态通关 1 次',
+    category: '线下搭讪',
+    tier: 'amethyst',
+    tierLabel: '传奇勋章',
+    points: 190,
+    attributeTag: '抗挫巅峰',
+    traitPerk: '逆风稳态 · 极端压力下保持体面与定力',
+    iconKey: 'flame',
+    evaluate: (metrics, debriefs) => {
+      const eff = getEffectiveMetrics(metrics, debriefs);
+      const clears = eff.intenseRefusalCleared || 0;
+      const target = 1;
+      return {
+        current: Math.min(target, clears),
+        target,
+        unit: '次',
+        unlocked: clears >= target,
+      };
+    },
+  },
+  // ==================== 演练挑战任务专属成就与称号 ====================
+  {
+    id: 'challenge_first_clear',
+    title: '任务破局先锋',
+    subtitle: '带着明确挑战目标上场并漂亮兑现',
+    description:
+      '在开始演练前主动选定一项专项「挑战任务」，并在真实对话博弈中成功达成通关条件，解锁专属称号「任务破局先锋」。',
+    requirementText: '开启任意演练前「挑战任务」并成功通关 1 次',
+    category: '临场博弈',
+    tier: 'cobalt',
+    tierLabel: '专精勋章',
+    points: 65,
+    attributeTag: '定向突破',
+    traitPerk: '目标驱动 · 带着战术任务刻意练习',
+    iconKey: 'award',
+    evaluate: (metrics, debriefs) => {
+      const eff = getEffectiveMetrics(metrics, debriefs);
+      const clears = eff.challengesCompletedCount || 0;
+      const target = 1;
+      return {
+        current: Math.min(target, clears),
+        target,
+        unit: '次',
+        unlocked: clears >= target,
+      };
+    },
+  },
+  {
+    id: 'challenge_intense_defuser',
+    title: '烈火熄焰者',
+    subtitle: '直面激烈反应不慌不怼，用稳态与分寸瞬间降温',
+    description:
+      '开启「化解一次激烈反应」高压挑战任务，在对方情绪上头或尖锐质疑时保持零越界、不辩解、高共情与高诚恳，成功化解冲突并赢得专属称号「烈火熄焰者」。',
+    requirementText: '完成挑战任务「化解一次激烈反应」1 次',
+    category: '临场博弈',
+    tier: 'gold',
+    tierLabel: '典藏勋章',
+    points: 135,
+    attributeTag: '冲突熄火',
+    traitPerk: '临危不乱 · 面对激烈反应从容降压',
+    iconKey: 'shield',
+    evaluate: (metrics, debriefs) => {
+      const eff = getEffectiveMetrics(metrics, debriefs);
+      const count = eff.intenseReactionDefusedCount || 0;
+      const target = 1;
+      return {
+        current: Math.min(target, count),
+        target,
+        unit: '次',
+        unlocked: count >= target,
+      };
+    },
+  },
+  {
+    id: 'challenge_grand_slayer',
+    title: '全能挑战宗师',
+    subtitle: '高压、连击、零踩雷与突发考验全线通关',
+    description:
+      '在不同演练中接连攻克多种高难度专项挑战任务，证明你的沟通控场能力已能在各种复杂社交压力下稳定发挥。',
+    requirementText: '累计通关 ≥ 3 种不同类型的演练「挑战任务」',
+    category: '长期修成',
+    tier: 'amethyst',
+    tierLabel: '传奇勋章',
+    points: 185,
+    attributeTag: '全维破局',
+    traitPerk: '挑战宗师 · 全类型高压任务皆可拿下',
+    iconKey: 'trophy',
+    evaluate: (metrics, debriefs) => {
+      const eff = getEffectiveMetrics(metrics, debriefs);
+      const uniqueCount = (eff.completedChallengeIds ?? []).length;
+      const target = 3;
+      return {
+        current: Math.min(target, uniqueCount),
+        target,
+        unit: '项',
+        unlocked: uniqueCount >= target,
       };
     },
   },

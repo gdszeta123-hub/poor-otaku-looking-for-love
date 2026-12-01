@@ -3,11 +3,18 @@ import {
   ChevronRight,
   Compass,
   Flame,
+  Info,
   MessageSquare,
   Play,
+  Trophy,
   Users,
 } from 'lucide-react';
-import type { Persona, ScenarioScript, TrainingStage } from '../types/training';
+import type {
+  ChallengeMission,
+  Persona,
+  ScenarioScript,
+  TrainingStage,
+} from '../types/training';
 import { AvatarImage } from './AvatarImage';
 
 interface GuidedInitPanelProps {
@@ -18,9 +25,12 @@ interface GuidedInitPanelProps {
   activeIntelCount: number;
   difficultyBoost: boolean;
   boostRewardPoints: number;
+  activeChallengeMission?: ChallengeMission | null;
   disabled?: boolean;
   onFocusPersonaStep: () => void;
   onFocusStageStep: () => void;
+  onInspectPersona?: () => void;
+  onOpenChallengePicker?: () => void;
   onToggleDifficultyBoost: () => void;
   onStartConversation: () => void;
 }
@@ -33,9 +43,12 @@ export function GuidedInitPanel({
   activeIntelCount,
   difficultyBoost,
   boostRewardPoints,
+  activeChallengeMission = null,
   disabled = false,
   onFocusPersonaStep,
   onFocusStageStep,
+  onInspectPersona,
+  onOpenChallengePicker,
   onToggleDifficultyBoost,
   onStartConversation,
 }: GuidedInitPanelProps) {
@@ -172,9 +185,32 @@ export function GuidedInitPanel({
               </div>
             </div>
 
-            <div className="pt-2 border-t border-[#F1F5F9] flex items-center justify-between text-xs font-medium text-[#2554C7]">
+            <div className="pt-2 border-t border-[#F1F5F9] flex items-center justify-between gap-2 text-xs font-medium text-[#2554C7]">
               <span>切换或自定义对象</span>
-              <ChevronRight className="w-3.5 h-3.5 transition-transform group-hover:translate-x-0.5" />
+              <div className="flex items-center gap-2">
+                {onInspectPersona && (
+                  <span
+                    role="button"
+                    tabIndex={0}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onInspectPersona();
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        onInspectPersona();
+                      }
+                    }}
+                    className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-[#EEF3FC] hover:bg-[#DCE7FB] text-[11px] font-medium text-[#1D429E] transition-colors"
+                  >
+                    <Info className="w-3 h-3" />
+                    资料
+                  </span>
+                )}
+                <ChevronRight className="w-3.5 h-3.5 transition-transform group-hover:translate-x-0.5" />
+              </div>
             </div>
           </button>
 
@@ -303,6 +339,56 @@ export function GuidedInitPanel({
             />
           </button>
         </div>
+
+        {/* Pre-Drill Challenge Mission Quick Selector (visible on both Mobile & Desktop before starting) */}
+        {onOpenChallengePicker && (
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={onOpenChallengePicker}
+            className={`w-full text-left rounded-xl border px-3.5 py-2.5 sm:px-4 sm:py-3 flex items-center justify-between gap-3 transition-colors cursor-pointer disabled:opacity-50 ${
+              activeChallengeMission
+                ? 'bg-[#FFFBEB] border-[#F59E0B] hover:border-[#D97706]'
+                : 'bg-white border-[#E4E7EC] hover:border-[#F59E0B] hover:bg-[#FFFDF7]'
+            }`}
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span
+                className={`inline-flex items-center justify-center w-8 h-8 rounded-lg shrink-0 ${
+                  activeChallengeMission
+                    ? 'bg-[#FEF3C7] text-[#B45309]'
+                    : 'bg-[#FFFBEB] text-[#D97706]'
+                }`}
+              >
+                <Trophy className="w-4 h-4" />
+              </span>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                  <span className="text-xs sm:text-sm font-semibold text-[#111827]">
+                    {activeChallengeMission
+                      ? `挑战任务：${activeChallengeMission.title}`
+                      : '演练前设定「挑战任务」（可选）'}
+                  </span>
+                  <span className="text-[11px] font-mono-num font-medium text-[#B45309]">
+                    {activeChallengeMission
+                      ? `+${activeChallengeMission.rewardPoints} 荣誉分`
+                      : '通关解锁专属称号'}
+                  </span>
+                </div>
+                <p className="mt-0.5 text-[11px] text-[#64748B] leading-snug line-clamp-1 sm:line-clamp-none">
+                  {activeChallengeMission
+                    ? activeChallengeMission.objective
+                    : '如：在接下来的对话中，成功化解一次激烈反应、稳态破冰或达成双向奔赴'}
+                </p>
+              </div>
+            </div>
+
+            <span className="inline-flex items-center gap-0.5 text-xs font-medium text-[#B45309] shrink-0 whitespace-nowrap">
+              <span>{activeChallengeMission ? '更换' : '去设定'}</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </span>
+          </button>
+        )}
 
         {/* Single Dominant Primary CTA + Quiet Helper Copy */}
         <div className="flex flex-col items-center gap-1.5 pt-0.5">

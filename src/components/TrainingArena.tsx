@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -22,6 +22,7 @@ import {
   Globe,
   Heart,
   HelpCircle,
+  Info,
   LifeBuoy,
   Lightbulb,
   Loader2,
@@ -40,6 +41,7 @@ import {
   Target,
   TrendingDown,
   TrendingUp,
+  Trophy,
   X,
   Zap,
 } from 'lucide-react';
@@ -67,6 +69,8 @@ import {
 } from '../data/personalityTraits';
 import type {
   ApiEngineId,
+  ChallengeMissionId,
+  ChallengeMissionStatus,
   ChatMessage,
   ChatReplyReference,
   CoachAnalysis,
@@ -77,7 +81,9 @@ import type {
   HobbyKnowledgeEntry,
   OfflineApproachPhaseId,
   OfflineBodyLanguageFeedback,
+  OfflineDistanceSignal,
   OfflineEnvironmentObserveResult,
+  OfflineRefusalScenarioId,
   Persona,
   PersonaReplyDelayStyle,
   PersonalityTraitId,
@@ -104,6 +110,19 @@ import {
   SLIDING_RECENT_WINDOW_MESSAGES,
   SLIDING_SUMMARY_TRIGGER_TURNS,
 } from '../utils/conversationWindow';
+import {
+  buildRefusalScenarioOpening,
+  computeFrustrationResistanceProfile,
+  getOfflineRefusalScenario,
+  OFFLINE_REFUSAL_SCENARIOS,
+  pickRandomRefusalScenario,
+} from '../data/offlineRefusalScenarios';
+import {
+  CHALLENGE_MISSIONS,
+  evaluateChallengeMissionProgress,
+  getChallengeMission,
+} from '../data/challengeMissions';
+import { PersonaProfileModal } from './PersonaProfileModal';
 import {
   StickerBubble,
   StickerPickerPopover,
@@ -193,7 +212,6 @@ interface TrainingArenaProps {
   customHobbyKnowledge?: HobbyKnowledgeEntry[];
   apiEngine: ApiEngineId;
   viewportMode?: ViewportMode;
-  hiddenPresetCount: number;
   privacyMaskEnabled?: boolean;
   slidingSummaryEnabled?: boolean;
   onToggleSlidingSummary?: () => void;
@@ -209,9 +227,10 @@ interface TrainingArenaProps {
   onAddCustomPersona: (persona: Persona) => void;
   onDeletePersona: (personaId: string) => void;
   onRestorePersona: (persona: Persona) => void;
-  onRestoreAllPresets: () => void;
+  onRerollRandomPersona: () => void;
   personaTraitOverrides?: Record<string, PersonalityTraitId[]>;
   onUpdatePersonaTraits?: (personaId: string, traits: PersonalityTraitId[] | null) => void;
+  debriefs?: SessionDebrief[];
   onSaveDebrief: (debrief: SessionDebrief) => void;
   onRecordTurnPerformance: (payload: {
     stageId: TrainingStageId;
@@ -226,6 +245,17 @@ interface TrainingArenaProps {
     scriptId: string | null;
     isBlindboxPersona: boolean;
     difficultyBoost?: boolean;
+    offlineSocialComfort?: number;
+    offlineDistanceSignal?: OfflineDistanceSignal;
+    refusalScenarioId?: OfflineRefusalScenarioId;
+    frustrationCoefficient?: number;
+    boundaryFlag?: boolean;
+  }) => void;
+  onRecordApproachEnvObserve?: () => void;
+  onCompleteChallengeMission?: (payload: {
+    missionId: Exclude<ChallengeMissionId, 'none'>;
+    missionTitle: string;
+    rewardPoints: number;
   }) => void;
   onEvaluateSessionDynamicBadges: (
     snapshot: DynamicBadgeSessionSnapshot
@@ -234,6 +264,146 @@ interface TrainingArenaProps {
   onOpenIntelView: () => void;
   resetSignal: number;
 }
+
+type StrategicFocusId =
+  | 'stage_default'
+  | 'low_pressure_icebreak'
+  | 'emotional_resonance'
+  | 'playful_tension'
+  | 'smooth_invite'
+  | 'boundary_repair';
+
+interface StrategicFocusPreset {
+  id: StrategicFocusId;
+  shortLabel: string;
+  title: string;
+  summary: string;
+  objective: string;
+  focus: string;
+  mindsets: Array<{ title: string; tip: string }>;
+}
+
+const STRATEGIC_FOCUS_PRESETS: StrategicFocusPreset[] = [
+  {
+    id: 'stage_default',
+    shortLabel: '阶段默认',
+    title: '跟随当前阶段默认目标',
+    summary: '按所选 00–05 阶段原定节奏与要求训练',
+    objective: '',
+    focus: '',
+    mindsets: [],
+  },
+  {
+    id: 'low_pressure_icebreak',
+    shortLabel: '零压破冰',
+    title: '零压破冰 · 建立舒适感',
+    summary: '借细节轻巧切入，降防备、防查户口',
+    objective: '降低对方防备感，借当前现场或同好细节轻巧切入，用好奇代替审讯，迅速建立轻松好接的对话氛围。',
+    focus: '具体细节切入 · 拒绝连环查户口 · 长度与口吻对齐',
+    mindsets: [
+      {
+        title: '用具体画面接话，代替泛泛寒暄',
+        tip: '围绕眼前细节、角色梗或刚聊到的关键词展开，比“在干嘛/吃了吗”更容易让人放松接球。',
+      },
+      {
+        title: '先分享小感受，再轻抛一个好接的小钩子',
+        tip: '把提问包装成轻松分享，让对方有话可说但没有被迫作答的压力。',
+      },
+      {
+        title: '对齐回复长度，留出呼吸感',
+        tip: '初期避免长篇大论说教或科普，简短自然更能拉近距离。',
+      },
+    ],
+  },
+  {
+    id: 'emotional_resonance',
+    shortLabel: '情绪共鸣',
+    title: '情绪共鸣 · 温暖承接',
+    summary: '先接情绪再延展日常，告别工具人感',
+    objective: '优先接住对方情绪与真实感受，把共同爱好自然延伸到生活日常切片，提供高温度、不说教的情绪价值。',
+    focus: '先共情后叙事 · 爱好转日常 · 真诚具体认可',
+    mindsets: [
+      {
+        title: '先接住情绪，再聊事实与建议',
+        tip: '对方吐槽疲惫、郁闷或分享开心时，先回应感受本身，别急着讲道理或分析对错。',
+      },
+      {
+        title: '从“玩什么”自然过渡到“日常怎么过”',
+        tip: '顺着审美、作息、解压方式或小癖好延展，让关系走出单一兴趣搭子。',
+      },
+      {
+        title: '给出具体而真诚的小认可',
+        tip: '点出对方独有的细节与闪光点，远比笼统夸奖更有记忆点。',
+      },
+    ],
+  },
+  {
+    id: 'playful_tension',
+    shortLabel: '暧昧推拉',
+    title: '暧昧推拉 · 制造张力',
+    summary: '释放专属偏爱与轻松调侃，稳步破界',
+    objective: '打破纯搭子或普通朋友框架，用轻松调侃、专属偏爱与平等松弛感制造恰到好处的男女张力，测温不施压。',
+    focus: '释放专属偏爱 · 轻松接梗反撩 · 平等不讨好',
+    mindsets: [
+      {
+        title: '自然流露“只对你这样”的轻度偏爱',
+        tip: '用克制但明确的偏爱表达悄悄越过普通朋友线，不油腻也不生硬表白。',
+      },
+      {
+        title: '顺着玩笑轻推拉，别直白急澄清',
+        tip: '遇到带点打趣或试探的句子，用轻松接梗顺势回撩，观察对方真实反应。',
+      },
+      {
+        title: '欣赏而不讨好，稳住松弛感',
+        tip: '大方表达欣赏，同时保持自己独立的节奏，不靠自贬换取好感。',
+      },
+    ],
+  },
+  {
+    id: 'smooth_invite',
+    shortLabel: '顺滑邀约',
+    title: '顺滑邀约 · 线下推进',
+    summary: '给具体低压力方案，顺势留联或赴约',
+    objective: '给出具体、短时长、低门槛且可体面退出的见面或加好友提议，同时给足台阶，稳妥化解犹豫与改期。',
+    focus: '具体低门槛提案 · 给台阶不施压 · 互惠信号校准',
+    mindsets: [
+      {
+        title: '把模糊邀约换成具体轻松的小场景',
+        tip: '明确时间段、地点氛围与轻松理由，大幅降低对方做决定的心理负担。',
+      },
+      {
+        title: '主动留出退出台阶，显得大方体面',
+        tip: '顺带给一句“看你安排，不方便改天也行”，反而能提升接受率与安全感。',
+      },
+      {
+        title: '遇到犹豫或改期先接情绪，不追问施压',
+        tip: '保持松弛回应并顺势把话题转回轻松日常，为下次推进保留余地。',
+      },
+    ],
+  },
+  {
+    id: 'boundary_repair',
+    shortLabel: '边界救场',
+    title: '边界校准 · 尴尬与冲突修复',
+    summary: '遇冷场、防御升高或分歧时稳态降温',
+    objective: '在冷场、尴尬、对方防备升高或观点分歧时及时稳住节奏，先尊重边界再体面转场、撤离或共同解题。',
+    focus: '稳态降温不辩解 · 尊重社交边界 · 体面转场或修复',
+    mindsets: [
+      {
+        title: '察觉冷场或防御立刻降温，不强行解释',
+        tip: '越急着自证或连发追问越容易增加压迫感，放慢节奏反而能重建舒适区。',
+      },
+      {
+        title: '把“谁对谁错”转为“尊重感受+找共同解法”',
+        tip: '先认可对方的顾虑和边界，再给一个彼此都舒服的新方向或体面台阶。',
+      },
+      {
+        title: '该收尾时见好就收，把好印象留在当下',
+        tip: '体面撤离和留白本身就是高情商表现，避免透支后续好感。',
+      },
+    ],
+  },
+];
 
 function getInitialAffinity(stageId: TrainingStageId): number {
   switch (stageId) {
@@ -278,7 +448,6 @@ export function TrainingArena({
   customHobbyKnowledge = [],
   apiEngine,
   viewportMode: viewportModeProp,
-  hiddenPresetCount,
   privacyMaskEnabled = false,
   slidingSummaryEnabled = true,
   onToggleSlidingSummary,
@@ -291,11 +460,14 @@ export function TrainingArena({
   onAddCustomPersona,
   onDeletePersona,
   onRestorePersona,
-  onRestoreAllPresets,
+  onRerollRandomPersona,
   personaTraitOverrides,
   onUpdatePersonaTraits,
+  debriefs = [],
   onSaveDebrief,
   onRecordTurnPerformance,
+  onRecordApproachEnvObserve,
+  onCompleteChallengeMission,
   onEvaluateSessionDynamicBadges,
   onOpenDynamicBadges,
   onOpenIntelView,
@@ -423,6 +595,9 @@ export function TrainingArena({
   const [currentMood, setCurrentMood] = useState<string>('自然开启对话');
   const [latestCoach, setLatestCoach] = useState<CoachAnalysis | null>(null);
   const [showInnerThought, setShowInnerThought] = useState<boolean>(true);
+  const [expandedInnerThoughtIds, setExpandedInnerThoughtIds] = useState<Record<string, boolean>>(
+    {}
+  );
   const [showAffinity, setShowAffinity] = useState<boolean>(() => {
     try {
       return localStorage.getItem(SHOW_CHAT_AFFINITY_STORAGE_KEY) === 'true';
@@ -600,9 +775,29 @@ export function TrainingArena({
   const [focusedTraitId, setFocusedTraitId] = useState<PersonalityTraitId | null>(null);
   const [lastTraitFeedback, setLastTraitFeedback] = useState<TraitTriggerFeedback | null>(null);
 
-  // Stage 00 Offline Approach: Three-phase flow, dynamic environment observation, body-language feedback & awkwardness rescue drawer state
+  // Persona Detail Profile Modal State
+  const [inspectedPersona, setInspectedPersona] = useState<Persona | null>(null);
+
+  // Pre-Drill Challenge Mission State
+  const [selectedChallengeId, setSelectedChallengeId] = useState<ChallengeMissionId>('none');
+  const [isChallengePickerOpen, setIsChallengePickerOpen] = useState(false);
+  const [challengeStatus, setChallengeStatus] = useState<ChallengeMissionStatus>('idle');
+  const [challengeProgressText, setChallengeProgressText] = useState<string>('');
+  const [challengeIntenseTriggered, setChallengeIntenseTriggered] = useState<boolean>(false);
+  const [challengeCompletedThisSession, setChallengeCompletedThisSession] = useState<boolean>(false);
+  const challengeCompletedRef = useRef<boolean>(false);
+  const selectedChallengeIdRef = useRef<ChallengeMissionId>('none');
+  selectedChallengeIdRef.current = selectedChallengeId;
+  const activeChallengeMission = useMemo(
+    () => getChallengeMission(selectedChallengeId),
+    [selectedChallengeId]
+  );
+
+  // Stage 00 Offline Approach: Three-phase flow, refusal reaction drills, dynamic environment observation, body-language feedback & awkwardness rescue drawer state
   const [offlineApproachPhase, setOfflineApproachPhase] =
     useState<OfflineApproachPhaseId>('observe');
+  const [offlineRefusalScenario, setOfflineRefusalScenario] =
+    useState<OfflineRefusalScenarioId>('none');
   const [isAwkwardRescueOpen, setIsAwkwardRescueOpen] = useState(false);
   const [latestOfflineBodyLanguage, setLatestOfflineBodyLanguage] =
     useState<OfflineBodyLanguageFeedback | null>(null);
@@ -646,7 +841,74 @@ export function TrainingArena({
     }
   });
   const [showFloatingObjectiveGuide, setShowFloatingObjectiveGuide] = useState(false);
+  const [objectiveGuideTab, setObjectiveGuideTab] = useState<'guide' | 'switch'>('guide');
+  const [strategicFocusId, setStrategicFocusId] = useState<StrategicFocusId>('stage_default');
+  const [keepChatOnStageSwitch, setKeepChatOnStageSwitch] = useState<boolean>(true);
+  const [strategicSwitchNotice, setStrategicSwitchNotice] = useState<string | null>(null);
   const floatingObjectiveGuideRef = useRef<HTMLDivElement | null>(null);
+  const preserveConversationTargetStageRef = useRef<TrainingStageId | null>(null);
+  const strategicSwitchNoticeTimerRef = useRef<number | null>(null);
+
+  const activeStrategicPreset =
+    STRATEGIC_FOCUS_PRESETS.find((item) => item.id === strategicFocusId) ??
+    STRATEGIC_FOCUS_PRESETS[0];
+  const frustrationProfile = useMemo(
+    () =>
+      computeFrustrationResistanceProfile({
+        debriefs,
+        difficultyBoost: isDifficultyBoosted,
+      }),
+    [debriefs, isDifficultyBoosted]
+  );
+  const activeRefusalScenario =
+    stage.id === 'stranger_approach' ? getOfflineRefusalScenario(offlineRefusalScenario) : null;
+  const isCustomStrategicFocus = activeStrategicPreset.id !== 'stage_default';
+  const effectiveDisplayObjective = activeRefusalScenario
+    ? `【拒绝应变 · ${activeRefusalScenario.label} · 抗挫折 x${frustrationProfile.coefficient.toFixed(2)}（${frustrationProfile.tierLabel}）】${activeRefusalScenario.drillGoal}`
+    : isCustomStrategicFocus
+      ? activeStrategicPreset.objective
+      : stage.objective;
+  const effectiveCoreFocus = activeRefusalScenario
+    ? `${activeRefusalScenario.label}随机应变（x${frustrationProfile.coefficient.toFixed(2)}）`
+    : isCustomStrategicFocus
+      ? activeStrategicPreset.focus
+      : stage.goutoujunshiFocus;
+  const effectiveCoreMindsets = activeRefusalScenario
+    ? [
+        { title: '对方典型反应', tip: activeRefusalScenario.reactionPattern },
+        { title: '核心应变目标', tip: activeRefusalScenario.drillGoal },
+        {
+          title: `动态抗挫折校准（x${frustrationProfile.coefficient.toFixed(2)} · ${frustrationProfile.tierLabel}）`,
+          tip: `${frustrationProfile.rationale} ${frustrationProfile.extremeModifiers[0] || ''}`.trim(),
+        },
+      ]
+    : isCustomStrategicFocus && activeStrategicPreset.mindsets.length > 0
+      ? activeStrategicPreset.mindsets
+      : stage.coreMindsets;
+  const effectiveStageObjective = activeRefusalScenario
+    ? `【拒绝反应模拟：${activeRefusalScenario.label}（动态抗挫折系数 x${frustrationProfile.coefficient.toFixed(2)} · ${frustrationProfile.tierLabel}）】${activeRefusalScenario.drillGoal}（考核重点：${activeRefusalScenario.coachingFocus}）`
+    : isCustomStrategicFocus
+      ? `【用户实时战略侧重：${activeStrategicPreset.title}】${activeStrategicPreset.objective}（当前主阶段参考：${stage.objective}）`
+      : stage.objective;
+
+  const flashStrategicNotice = useCallback((message: string) => {
+    setStrategicSwitchNotice(message);
+    if (strategicSwitchNoticeTimerRef.current) {
+      window.clearTimeout(strategicSwitchNoticeTimerRef.current);
+    }
+    strategicSwitchNoticeTimerRef.current = window.setTimeout(() => {
+      setStrategicSwitchNotice(null);
+      strategicSwitchNoticeTimerRef.current = null;
+    }, 3200);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (strategicSwitchNoticeTimerRef.current) {
+        window.clearTimeout(strategicSwitchNoticeTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     try {
@@ -1152,6 +1414,7 @@ export function TrainingArena({
     setFocusedTraitId(null);
     setLastTraitFeedback(null);
     setOfflineApproachPhase('observe');
+    setOfflineRefusalScenario('none');
     setIsAwkwardRescueOpen(false);
     setIsEnvObserveOpen(false);
     setEnvObserveResult(null);
@@ -1173,6 +1436,145 @@ export function TrainingArena({
     setRollingSummary(null);
     setIsSummarizingMemory(false);
     setIsMemorySummaryExpanded(false);
+    challengeCompletedRef.current = false;
+    setChallengeCompletedThisSession(false);
+    setChallengeIntenseTriggered(false);
+    const armedMission = getChallengeMission(selectedChallengeIdRef.current);
+    if (armedMission) {
+      setChallengeStatus('in_progress');
+      setChallengeProgressText(
+        armedMission.id === 'defuse_intense_reaction'
+          ? '对话开始后将触发一次激烈反应考验'
+          : armedMission.objective
+      );
+    } else {
+      setChallengeStatus('idle');
+      setChallengeProgressText('');
+    }
+  };
+
+  const handleSelectChallengeMission = (missionId: ChallengeMissionId) => {
+    if (isBusy || userTurnCount > 0) return;
+    setSelectedChallengeId(missionId);
+    selectedChallengeIdRef.current = missionId;
+    challengeCompletedRef.current = false;
+    setChallengeCompletedThisSession(false);
+    setIsChallengePickerOpen(false);
+
+    if (missionId === 'none') {
+      setChallengeIntenseTriggered(false);
+      setChallengeStatus('idle');
+      setChallengeProgressText('');
+      flashStrategicNotice('已取消挑战任务');
+      return;
+    }
+
+    const mission = getChallengeMission(missionId);
+    if (!mission) return;
+
+    if (
+      mission.autoTriggerIntenseInApproach &&
+      stage.id === 'stranger_approach' &&
+      offlineRefusalScenario === 'none'
+    ) {
+      handleSelectRefusalScenario('intense_hostile');
+      setChallengeIntenseTriggered(true);
+      setChallengeStatus('in_progress');
+      setChallengeProgressText('激烈反应已就绪 · 发出你的高情商化解回应');
+      flashStrategicNotice(`已设定挑战任务「${mission.title}」并切换激烈反应开场`);
+      return;
+    }
+
+    const initialEval = evaluateChallengeMissionProgress({
+      missionId,
+      messages,
+      initialAffinity: sessionInitialAffinityRef.current,
+      currentAffinity: affinity,
+      offlineRefusalScenario: isOfflineApproachStage ? offlineRefusalScenario : 'none',
+      alreadyCompleted: false,
+      intenseTriggeredBeforeTurn: false,
+    });
+    setChallengeIntenseTriggered(initialEval.intenseReactionSeen);
+    setChallengeStatus(initialEval.status);
+    setChallengeProgressText(initialEval.progressText);
+    flashStrategicNotice(`已设定挑战任务：${mission.title}`);
+  };
+
+  const handleSelectRefusalScenario = (target: OfflineRefusalScenarioId | 'random') => {
+    if (isBusy) return;
+    if (target === 'none') {
+      const personaBoosted = Boolean(difficultyBoostMapRef.current[persona.id]);
+      const startAff = getEffectiveInitialAffinity(
+        stage.id,
+        personaBoosted,
+        persona,
+        userProfile.gender
+      );
+      const initialMsgs = buildInitialMessages(persona, stage.id, personaBoosted);
+      resetSessionTransientState(startAff);
+      setMessages(initialMsgs);
+      setCurrentMood(
+        stage.id === 'stranger_approach' && !isFemaleUser
+          ? getMaleOfflineApproachProfile(persona, { difficultyBoost: personaBoosted })
+              .initialMoodLabel
+          : '自然开启对话'
+      );
+      setScenarioTag(null);
+      setDrillStarted(true);
+      flashStrategicNotice('已切回常规搭讪演练');
+      return;
+    }
+
+    const picked =
+      target === 'random'
+        ? pickRandomRefusalScenario(offlineRefusalScenario, frustrationProfile)
+        : getOfflineRefusalScenario(target);
+    if (!picked) return;
+
+    const opening = buildRefusalScenarioOpening({
+      scenarioId: picked.id,
+      persona,
+      userGender: userProfile.gender,
+      primaryGame: persona.favoriteGames[0] || userProfile.favoriteGames[0] || '热门游戏',
+      venueHint: activeScript?.location,
+      frustrationProfile,
+    });
+    const nowStr = new Date().toLocaleTimeString('zh-CN', {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+    const ts = Date.now();
+
+    resetSessionTransientState(opening.initialAffinity);
+    setOfflineRefusalScenario(picked.id);
+    setOfflineApproachPhase(picked.id === 'guarded_skeptical' ? 'initiate' : 'exit');
+    setLatestOfflineBodyLanguage(opening.initialBodyLanguage);
+    setCurrentMood(opening.moodLabel);
+    setScenarioTag(opening.scenarioTag);
+    setDrillStarted(true);
+    setIsControlStripCollapsed(true);
+    setMessages([
+      {
+        id: `sys-refusal-${picked.id}-${ts}`,
+        role: 'system',
+        text: opening.systemContext,
+        timestamp: nowStr,
+      },
+      {
+        id: `persona-refusal-${picked.id}-${ts}`,
+        role: 'persona',
+        text: opening.personaOpening,
+        timestamp: nowStr,
+        sentAtMs: ts,
+        moodLabel: opening.moodLabel,
+        offlineBodyLanguage: opening.initialBodyLanguage,
+      },
+    ]);
+    flashStrategicNotice(
+      target === 'random'
+        ? `随机盲测已开启：${picked.label} · 抗挫折 x${frustrationProfile.coefficient.toFixed(2)}`
+        : `已进入拒绝模拟：${picked.label} · 抗挫折 x${frustrationProfile.coefficient.toFixed(2)}`
+    );
   };
 
   const generateRandomOpeningForTarget = async (params: {
@@ -1345,6 +1747,18 @@ export function TrainingArena({
   // Reset conversation when persona, stage, activeScriptId, or explicit resetSignal changes
   useEffect(() => {
     const isExplicitReset = prevResetSignalRef.current !== resetSignal;
+    if (
+      !isExplicitReset &&
+      preserveConversationTargetStageRef.current &&
+      preserveConversationTargetStageRef.current === stage.id
+    ) {
+      preserveConversationTargetStageRef.current = null;
+      return;
+    }
+    preserveConversationTargetStageRef.current = null;
+    setStrategicFocusId('stage_default');
+    setStrategicSwitchNotice(null);
+
     if (isExplicitReset) {
       prevResetSignalRef.current = resetSignal;
       setDrillStarted(false);
@@ -1497,7 +1911,7 @@ export function TrainingArena({
   // Keep starting affinity & Male Stage 00 trait-driven starting state aligned before the first user message
   const primaryTraitSignature = activePersonaTraits.map((t) => t.id).join(',');
   useEffect(() => {
-    if (userTurnCount !== 0) return;
+    if (userTurnCount !== 0 || offlineRefusalScenario !== 'none') return;
     const targetStageId = activeScript ? activeScript.recommendedStageId : stage.id;
     const nextAff = getEffectiveInitialAffinity(
       targetStageId,
@@ -1525,6 +1939,7 @@ export function TrainingArena({
   }, [
     isDifficultyBoosted,
     userTurnCount,
+    offlineRefusalScenario,
     activeScript,
     stage.id,
     primaryTraitSignature,
@@ -1946,6 +2361,7 @@ export function TrainingArena({
           usedModel: data.usedModel,
           fallbackTriggered: data.fallbackTriggered,
         });
+        onRecordApproachEnvObserve?.();
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') return;
         setEnvObserveError(
@@ -1970,6 +2386,7 @@ export function TrainingArena({
       apiEngine,
       customHobbyKnowledge,
       onEngineResponse,
+      onRecordApproachEnvObserve,
     ]
   );
 
@@ -2021,6 +2438,8 @@ export function TrainingArena({
   const handleChangeStage = (nextStageId: TrainingStageId) => {
     if (isSending || isTriggeringTwist) return;
     if (nextStageId === stage.id) return;
+    preserveConversationTargetStageRef.current = null;
+    setStrategicFocusId('stage_default');
     if (activeScriptId !== null) {
       const nextStageScripts = getScenarioScriptsForStage(userProfile.gender, nextStageId);
       setActiveScriptId(nextStageScripts[0]?.id ?? null);
@@ -2028,6 +2447,44 @@ export function TrainingArena({
       setActiveScriptId(null);
     }
     onSelectStage(nextStageId);
+  };
+
+  const handleSelectStrategicFocus = (nextFocusId: StrategicFocusId) => {
+    setStrategicFocusId(nextFocusId);
+    const preset =
+      STRATEGIC_FOCUS_PRESETS.find((item) => item.id === nextFocusId) ??
+      STRATEGIC_FOCUS_PRESETS[0];
+    if (nextFocusId === 'stage_default') {
+      flashStrategicNotice(`已恢复「0${stage.order}. ${stage.shortName}」默认核心目标`);
+    } else {
+      flashStrategicNotice(`已切至「${preset.shortLabel}」，下一轮对话与军师点评立即生效`);
+    }
+  };
+
+  const handleQuickSwitchStageFromGuide = (nextStageId: TrainingStageId) => {
+    if (isSending || isTriggeringTwist) return;
+    const nextStage = TRAINING_STAGES.find((st) => st.id === nextStageId);
+    if (!nextStage) return;
+    if (nextStageId === stage.id) {
+      if (strategicFocusId !== 'stage_default') {
+        handleSelectStrategicFocus('stage_default');
+      }
+      return;
+    }
+
+    const shouldPreserve = keepChatOnStageSwitch && userTurnCount > 0;
+    if (shouldPreserve) {
+      preserveConversationTargetStageRef.current = nextStageId;
+      setStrategicFocusId('stage_default');
+      if (activeScriptId !== null) {
+        setActiveScriptId(null);
+      }
+      onSelectStage(nextStageId);
+      flashStrategicNotice(`已转向「0${nextStage.order}. ${nextStage.shortName}」，保留当前对话继续演练`);
+    } else {
+      handleChangeStage(nextStageId);
+      flashStrategicNotice(`已切换至「0${nextStage.order}. ${nextStage.shortName}」并刷新阶段开场`);
+    }
   };
 
   const handleSelectScript = (script: ScenarioScript | null) => {
@@ -2358,8 +2815,10 @@ export function TrainingArena({
           userProfile: outboundProfile,
           persona,
           stageId: stage.id,
-          stageName: stage.name,
-          stageObjective: stage.objective,
+          stageName: isCustomStrategicFocus
+            ? `${stage.name}（战略侧重：${activeStrategicPreset.shortLabel}）`
+            : stage.name,
+          stageObjective: effectiveStageObjective,
           currentAffinity: affinity,
           history: sanitizeOutboundHistory(slidingWindowHistory),
           conversationSummary: sanitizeSummaryForOutbound(activeSummary),
@@ -2373,12 +2832,20 @@ export function TrainingArena({
           userMessageType,
           wasDoubleTextDuringBusy: wasDoubleText,
           offlineApproachPhase: effectiveOfflinePhase,
+          offlineRefusalScenario: isOfflineApproachStage ? offlineRefusalScenario : 'none',
+          frustrationProfile:
+            isOfflineApproachStage && offlineRefusalScenario !== 'none'
+              ? frustrationProfile
+              : undefined,
           intelItems,
           activeSkillPaths: pinnedSkillPaths,
           apiEngine,
           activeTwist,
           toneStyle,
           difficultyBoost: isDifficultyBoosted,
+          challengeMissionId: selectedChallengeId,
+          challengeIntenseTriggered,
+          challengeCompleted: challengeCompletedRef.current,
           customHobbyKnowledge,
           activeScript: activeScript
             ? {
@@ -2638,6 +3105,9 @@ export function TrainingArena({
         setActiveTwist(null);
       }
 
+      const hasBoundaryRiskFlag =
+        data.coachAnalysis.reciprocitySignal === '触发边界';
+
       onRecordTurnPerformance({
         stageId: stage.id,
         personaId: persona.id,
@@ -2649,9 +3119,55 @@ export function TrainingArena({
         reciprocitySignal: data.coachAnalysis.reciprocitySignal,
         handledTwist: resolvedTwist,
         scriptId: activeScriptId,
-        isBlindboxPersona: persona.id.startsWith('blindbox-'),
+        isBlindboxPersona:
+          persona.id.startsWith('blindbox-') || persona.id.startsWith('rand-'),
         difficultyBoost: isDifficultyBoosted,
+        offlineSocialComfort: isOfflineApproachStage
+          ? data.offlineBodyLanguage?.socialComfort
+          : undefined,
+        offlineDistanceSignal: isOfflineApproachStage
+          ? data.offlineBodyLanguage?.distanceSignal
+          : undefined,
+        refusalScenarioId: isOfflineApproachStage ? offlineRefusalScenario : 'none',
+        frustrationCoefficient:
+          isOfflineApproachStage && offlineRefusalScenario !== 'none'
+            ? frustrationProfile.coefficient
+            : undefined,
+        boundaryFlag: hasBoundaryRiskFlag,
       });
+
+      if (selectedChallengeId !== 'none' && activeChallengeMission) {
+        const evalResult = evaluateChallengeMissionProgress({
+          missionId: selectedChallengeId,
+          messages: updatedMessages,
+          initialAffinity: sessionInitialAffinityRef.current,
+          currentAffinity: data.newAffinity,
+          offlineRefusalScenario: isOfflineApproachStage ? offlineRefusalScenario : 'none',
+          alreadyCompleted: challengeCompletedRef.current,
+          intenseTriggeredBeforeTurn: challengeIntenseTriggered,
+          latestTurn: {
+            affinityDelta: data.affinityDelta,
+            coachAnalysis: data.coachAnalysis,
+            moodLabel: data.moodLabel,
+            handledTwist: resolvedTwist,
+          },
+        });
+        setChallengeIntenseTriggered(evalResult.intenseReactionSeen);
+        setChallengeStatus(evalResult.status);
+        setChallengeProgressText(evalResult.progressText);
+        if (evalResult.status === 'completed' && !challengeCompletedRef.current) {
+          challengeCompletedRef.current = true;
+          setChallengeCompletedThisSession(true);
+          onCompleteChallengeMission?.({
+            missionId: selectedChallengeId,
+            missionTitle: activeChallengeMission.title,
+            rewardPoints: activeChallengeMission.rewardPoints,
+          });
+          flashStrategicNotice(
+            `挑战达成「${activeChallengeMission.title}」+${activeChallengeMission.rewardPoints} 荣誉分`
+          );
+        }
+      }
 
       // Auto-open Deep Debrief Summary modal when completing a full round or hitting a major affinity turning point
       if (!hasAutoDebriefedRef.current) {
@@ -2687,8 +3203,16 @@ export function TrainingArena({
       // Trigger lightweight sliding-window summarization in the background once conversation exceeds threshold (e.g. 20 turns)
       void runSlidingWindowSummary(updatedMessages, sessionId);
 
-      // Automatically trigger a surprise random twist on turns 3 and 6 when auto-twist mode is on
-      if (autoTwistEnabled && !resolvedTwist && (nextUserTurns === 3 || nextUserTurns === 6)) {
+      // Automatically trigger a surprise random twist on turns 3 and 6 when auto-twist mode is on, or on turn 2 for twist_master_clear challenge
+      const shouldForceChallengeTwist =
+        selectedChallengeId === 'twist_master_clear' &&
+        !challengeCompletedRef.current &&
+        nextUserTurns === 2;
+      if (
+        !resolvedTwist &&
+        (shouldForceChallengeTwist ||
+          (autoTwistEnabled && (nextUserTurns === 3 || nextUserTurns === 6)))
+      ) {
         void handleTriggerRandomEvent(updatedMessages);
       }
       return;
@@ -2781,7 +3305,10 @@ export function TrainingArena({
           userProfile: outboundProfile,
           persona,
           stageId: stage.id,
-          stageName: stage.name,
+          stageName: isCustomStrategicFocus
+            ? `${stage.name}（战略侧重：${activeStrategicPreset.shortLabel}）`
+            : stage.name,
+          stageObjective: effectiveStageObjective,
           history: sanitizeOutboundHistory(
             activeSummary ? buildSlidingWindowHistory(messages, activeSummary) : messages
           ),
@@ -2793,6 +3320,11 @@ export function TrainingArena({
           difficultyBoost: isDifficultyBoosted,
           customHobbyKnowledge,
           offlineApproachPhase: isOfflineApproachStage ? offlineApproachPhase : undefined,
+          offlineRefusalScenario: isOfflineApproachStage ? offlineRefusalScenario : 'none',
+          frustrationProfile:
+            isOfflineApproachStage && offlineRefusalScenario !== 'none'
+              ? frustrationProfile
+              : undefined,
         }),
       });
       const data = await parseApiJson<{
@@ -2833,10 +3365,24 @@ export function TrainingArena({
       personaName: persona.name,
       personaDifficulty: persona.difficulty,
       stageName: stage.name,
+      stageId: stage.id,
+      refusalScenarioId: isOfflineApproachStage ? offlineRefusalScenario : 'none',
+      frustrationCoefficient:
+        isOfflineApproachStage && offlineRefusalScenario !== 'none'
+          ? frustrationProfile.coefficient
+          : undefined,
+      completedChallengeId:
+        challengeCompletedRef.current && selectedChallengeId !== 'none'
+          ? selectedChallengeId
+          : undefined,
+      completedChallengeTitle:
+        challengeCompletedRef.current && activeChallengeMission
+          ? activeChallengeMission.title
+          : undefined,
     });
     setSessionDynamicSnapshot(dynamicSnapshot);
 
-    const evalKey = `${persona.id}:${stage.id}:${turns}:${resolvedAffinity}:${dynamicSnapshot.maxPositiveStreak}`;
+    const evalKey = `${persona.id}:${stage.id}:${turns}:${resolvedAffinity}:${dynamicSnapshot.maxPositiveStreak}:${challengeCompletedRef.current ? selectedChallengeId : ''}`;
     let awardedForSession = sessionAwardedDynamicBadges;
     if (lastEvaluatedBadgeKeyRef.current !== evalKey) {
       lastEvaluatedBadgeKeyRef.current = evalKey;
@@ -2860,7 +3406,9 @@ export function TrainingArena({
         body: JSON.stringify({
           userProfile: outboundProfile,
           persona,
-          stageName: stage.name,
+          stageName: isCustomStrategicFocus
+            ? `${stage.name} · ${activeStrategicPreset.shortLabel}`
+            : stage.name,
           scenarioTitle: activeScript?.title || scenarioTag || undefined,
           finalAffinity: resolvedAffinity,
           history: sanitizeOutboundHistory(
@@ -2901,6 +3449,9 @@ export function TrainingArena({
 
       const enrichedDebrief: SessionDebrief = {
         ...(data.debrief as SessionDebrief),
+        scenarioTitle: activeRefusalScenario
+          ? `拒绝模拟 · ${activeRefusalScenario.label}（x${frustrationProfile.coefficient.toFixed(2)} ${frustrationProfile.tierLabel}）`
+          : (data.debrief as SessionDebrief).scenarioTitle,
         initialAffinity: sessionInitialAffinityRef.current,
         dimensionAverages: computeAverageDimensions(targetHistory),
         triggerReason: reason,
@@ -3078,61 +3629,81 @@ export function TrainingArena({
     >
       {/* Mobile Compact Header + Underline 3-Tab Switcher (< md) */}
       <div data-arena-mobile-header className="md:hidden bg-white border-b border-[#E4E7EC] shrink-0">
-        <div className="px-3 py-1 flex items-center justify-between gap-2">
-          <div className="min-h-[40px] flex items-start gap-2 min-w-0 flex-1">
+        {/* Row 1: Full Persona Identity + Profile & Switcher Actions */}
+        <div className="px-3 pt-2 pb-1.5 flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => setInspectedPersona(persona)}
+            aria-label={`查看 ${persona.name} 的详细资料`}
+            className="flex items-center gap-2 min-w-0 flex-1 text-left active:opacity-80 cursor-pointer"
+          >
+            <AvatarImage
+              src={persona.avatarUrl}
+              alt={persona.name}
+              fallbackText={persona.name}
+              className="w-8 h-8 rounded-full border border-[#E4E7EC] shrink-0"
+            />
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="text-[13px] font-semibold text-[#111827] truncate">
+                  {persona.name}
+                </span>
+                {showAffinity && (
+                  <span className="text-[11px] font-mono-num font-semibold text-[#2554C7] whitespace-nowrap shrink-0">
+                    好感 {affinity}
+                    {lastDelta !== null && lastDelta !== 0 && (
+                      <span className={lastDelta > 0 ? 'text-[#15803D]' : 'text-[#DC2626]'}>
+                        ({lastDelta > 0 ? `+${lastDelta}` : lastDelta})
+                      </span>
+                    )}
+                  </span>
+                )}
+              </div>
+              <div className="text-[11px] text-[#64748B] truncate">
+                0{stage.order}.{stage.shortName}
+                {isDifficultyBoosted ? ' · 难度增强' : ''}
+                {activeScript ? ` · ${activeScript.shortTitle}` : ''}
+                {toneStyle !== 'default' ? ` · ${activeToneOption.label}` : ''}
+              </div>
+            </div>
+          </button>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setInspectedPersona(persona)}
+              aria-label={`查看 ${persona.name} 详细资料`}
+              title={`查看 ${persona.name} 的性格画像、偏好与雷区`}
+              className="inline-flex items-center justify-center gap-1 px-2 h-7 rounded-lg border border-[#E4E7EC] bg-[#F8FAFC] text-[11px] font-medium text-[#344054] active:bg-[#EEF3FC] active:border-[#2554C7] active:text-[#1D429E] whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Info className="w-3.5 h-3.5" />
+              <span>资料</span>
+            </button>
+
             <button
               type="button"
               onClick={() => setShowMobileSetupSheet(true)}
-              aria-label={`查看或切换演练对象 ${persona.name}`}
-              className="mt-0.5 rounded-full shrink-0 active:opacity-80 cursor-pointer"
+              className="inline-flex items-center justify-center gap-0.5 px-2 h-7 rounded-lg border border-[#D0DCF4] bg-[#F5F8FF] text-[11px] font-medium text-[#1D429E] active:bg-[#E7EFFD] whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <AvatarImage
-                src={persona.avatarUrl}
-                alt={persona.name}
-                fallbackText={persona.name}
-                className="w-8 h-8 rounded-full border border-[#E4E7EC]"
-              />
+              <span>切换</span>
+              <ChevronDown className="w-3.5 h-3.5" />
             </button>
-            <div className="min-w-0 flex-1">
-              <button
-                type="button"
-                onClick={() => setShowMobileSetupSheet(true)}
-                className="w-full text-left active:opacity-80 cursor-pointer"
-              >
-                <div className="flex items-center gap-1.5">
-                  <span className="text-xs font-semibold text-[#111827] truncate">
-                    {persona.name}
-                  </span>
-                  {showAffinity && (
-                    <span className="text-[11px] font-mono-num font-semibold text-[#2554C7] shrink-0">
-                      好感 {affinity}
-                      {lastDelta !== null && lastDelta !== 0 && (
-                        <span className={lastDelta > 0 ? 'text-[#15803D]' : 'text-[#DC2626]'}>
-                          ({lastDelta > 0 ? `+${lastDelta}` : lastDelta})
-                        </span>
-                      )}
-                    </span>
-                  )}
-                </div>
-                <div className="text-[11px] text-[#64748B] truncate">
-                  0{stage.order}.{stage.shortName}
-                  {isDifficultyBoosted ? ' · 难度增强' : ''}
-                  {activeScript ? ` · ${activeScript.shortTitle}` : ''}
-                  {toneStyle !== 'default' ? ` · ${activeToneOption.label}` : ''}
-                </div>
-              </button>
-              <div className="mt-1">
-                <PersonalityTraitIconStrip
-                  traits={activePersonaTraits}
-                  activeFeedback={lastTraitFeedback}
-                  variant="compact"
-                  onSelectTrait={handleOpenTraitInspector}
-                />
-              </div>
-            </div>
+          </div>
+        </div>
+
+        {/* Row 2: Single-Line Trait Strip + Compact Affinity & Focus Controls */}
+        <div className="px-3 pb-1.5 flex items-center justify-between gap-2">
+          <div className="min-w-0 flex-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            <PersonalityTraitIconStrip
+              traits={activePersonaTraits}
+              activeFeedback={lastTraitFeedback}
+              variant="compact"
+              singleLine
+              onSelectTrait={handleOpenTraitInspector}
+            />
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
               role="switch"
@@ -3140,13 +3711,13 @@ export function TrainingArena({
               aria-label={showAffinity ? '隐藏好感数值' : '显示好感数值'}
               title={showAffinity ? '点击隐藏好感数值' : '点击显示好感数值'}
               onClick={() => setShowAffinity((v) => !v)}
-              className={`inline-flex items-center justify-center gap-1 px-2 h-8 rounded-lg border text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`inline-flex items-center justify-center gap-1 px-1.5 h-6 rounded-md border text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 showAffinity
                   ? 'border-[#2554C7] bg-[#EEF3FC] text-[#1D429E]'
                   : 'border-[#E4E7EC] bg-[#F8FAFC] text-[#64748B]'
               }`}
             >
-              <Heart className={`w-3.5 h-3.5 ${showAffinity ? 'fill-[#2554C7] text-[#2554C7]' : ''}`} />
+              <Heart className={`w-3 h-3 ${showAffinity ? 'fill-[#2554C7] text-[#2554C7]' : ''}`} />
               <span>{showAffinity ? '显好感' : '藏好感'}</span>
             </button>
 
@@ -3156,19 +3727,10 @@ export function TrainingArena({
               aria-pressed={isFocusMode}
               aria-label="进入专注模式"
               title="专注模式：隐藏导航栏与侧边栏，全屏沉浸对话"
-              className="inline-flex items-center justify-center gap-1 px-2 h-8 rounded-lg border border-[#E4E7EC] bg-[#F8FAFC] text-[11px] font-medium text-[#344054] active:bg-[#EEF3FC] active:border-[#2554C7] active:text-[#1D429E] whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center justify-center gap-1 px-1.5 h-6 rounded-md border border-[#E4E7EC] bg-[#F8FAFC] text-[11px] font-medium text-[#344054] active:bg-[#EEF3FC] active:border-[#2554C7] active:text-[#1D429E] whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <Maximize2 className="w-3.5 h-3.5" />
+              <Maximize2 className="w-3 h-3" />
               <span>专注</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setShowMobileSetupSheet(true)}
-              className="inline-flex items-center justify-center gap-1 px-2.5 h-8 rounded-lg border border-[#D0DCF4] bg-[#F5F8FF] text-xs font-medium text-[#1D429E] active:bg-[#E7EFFD] whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <span>切换对象</span>
-              <ChevronDown className="w-3.5 h-3.5" />
             </button>
           </div>
         </div>
@@ -3245,7 +3807,12 @@ export function TrainingArena({
             <span aria-hidden="true" className="text-[#CBD5E1]">
               ·
             </span>
-            <span className="inline-flex items-center gap-1.5 font-semibold text-[#111827] whitespace-nowrap shrink-0">
+            <button
+              type="button"
+              onClick={() => setInspectedPersona(persona)}
+              title={`查看 ${persona.name} 的完整人设、偏好与雷区`}
+              className="inline-flex items-center gap-1.5 font-semibold text-[#111827] hover:text-[#2554C7] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+            >
               <AvatarImage
                 src={persona.avatarUrl}
                 alt={persona.name}
@@ -3253,7 +3820,8 @@ export function TrainingArena({
                 className="w-5 h-5 rounded-full text-[10px] shrink-0"
               />
               <span>{persona.name}</span>
-            </span>
+              <Info className="w-3.5 h-3.5 text-[#64748B]" />
+            </button>
             <span aria-hidden="true" className="text-[#CBD5E1]">
               ·
             </span>
@@ -3278,6 +3846,26 @@ export function TrainingArena({
                 <span className="inline-flex items-center gap-1 text-[#C2410C] font-medium whitespace-nowrap shrink-0">
                   <Flame className="w-3 h-3" />
                   难度增强
+                </span>
+              </>
+            )}
+            {activeChallengeMission && (
+              <>
+                <span aria-hidden="true" className="text-[#CBD5E1]">
+                  ·
+                </span>
+                <span
+                  className={`inline-flex items-center gap-1 font-medium whitespace-nowrap shrink-0 ${
+                    challengeStatus === 'completed'
+                      ? 'text-[#15803D]'
+                      : challengeStatus === 'failed'
+                      ? 'text-[#DC2626]'
+                      : 'text-[#B45309]'
+                  }`}
+                >
+                  <Trophy className="w-3 h-3" />
+                  {activeChallengeMission.shortLabel}
+                  {challengeStatus === 'completed' ? ' ✓' : ''}
                 </span>
               </>
             )}
@@ -3406,6 +3994,15 @@ export function TrainingArena({
                   </button>
                   <button
                     type="button"
+                    onClick={() => setInspectedPersona(p)}
+                    aria-label={`查看 ${p.name} 的资料`}
+                    title={`查看 ${p.name} 的性格画像、兴趣偏好与雷区`}
+                    className="p-1 rounded text-[#64748B] hover:text-[#2554C7] hover:bg-[#EEF3FC] transition-colors shrink-0 cursor-pointer"
+                  >
+                    <Info className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
                     role="switch"
                     aria-checked={isPersonaBoosted}
                     aria-label={`${p.name} 难度增强开关`}
@@ -3446,6 +4043,17 @@ export function TrainingArena({
               );
             })}
 
+            {/* Active Persona Profile Modal Trigger */}
+            <button
+              type="button"
+              onClick={() => setInspectedPersona(persona)}
+              title={`查看当前对象 ${persona.name} 的完整人设、加分项与雷区`}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#D0DCF4] bg-[#F8FAFF] text-xs font-medium text-[#1D429E] hover:bg-[#EEF3FC] hover:border-[#2554C7] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Info className="w-3.5 h-3.5" />
+              <span>对象资料</span>
+            </button>
+
             {/* Active Persona Explicit Difficulty Boost Switch */}
             <button
               type="button"
@@ -3473,6 +4081,41 @@ export function TrainingArena({
               </span>
             </button>
 
+            {/* Pre-Drill Challenge Mission Selector */}
+            <button
+              type="button"
+              disabled={isBusy || userTurnCount > 0}
+              onClick={() => setIsChallengePickerOpen(true)}
+              title={
+                userTurnCount > 0
+                  ? '演练已开始，挑战任务已锁定；重置对话后可重新选择'
+                  : '在开始演练前设定专属挑战任务（如：必须成功化解一次激烈反应），完成后解锁专属成就与勋章'
+              }
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                userTurnCount > 0 ? 'opacity-65 cursor-not-allowed' : 'cursor-pointer'
+              } ${
+                activeChallengeMission
+                  ? challengeStatus === 'completed'
+                    ? 'bg-[#F0FDF4] border-[#86EFAC] text-[#15803D]'
+                    : 'bg-[#FFFBEB] border-[#FCD34D] text-[#B45309]'
+                  : 'bg-white border-[#E4E7EC] text-[#526071] hover:border-[#F59E0B] hover:text-[#B45309]'
+              }`}
+            >
+              <Trophy className="w-3.5 h-3.5" />
+              <span>
+                {activeChallengeMission
+                  ? `挑战：${activeChallengeMission.shortLabel}`
+                  : '挑战任务'}
+              </span>
+              {activeChallengeMission && (
+                <span className="font-mono-num text-[11px]">
+                  {challengeStatus === 'completed'
+                    ? '✓'
+                    : `+${activeChallengeMission.rewardPoints}分`}
+                </span>
+              )}
+            </button>
+
             <button
               type="button"
               onClick={handleRandomBlindbox}
@@ -3497,17 +4140,16 @@ export function TrainingArena({
               自定义对象
             </button>
 
-            {hiddenPresetCount > 0 && (
-              <button
-                type="button"
-                onClick={onRestoreAllPresets}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium text-[#526071] hover:text-[#2554C7] hover:bg-[#F1F5F9] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                title={`恢复已移除的 ${hiddenPresetCount} 位默认演练对象`}
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                恢复默认对象
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={onRerollRandomPersona}
+              disabled={isBusy}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#E4E7EC] bg-white text-xs font-medium text-[#526071] hover:text-[#2554C7] hover:border-[#2554C7] disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              title={`即时随机换一位全新${targetRoleLabel}对象`}
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              换个随机对象
+            </button>
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
@@ -3650,19 +4292,34 @@ export function TrainingArena({
                       </span>
                     </>
                   )}
-                  <span className="font-semibold text-[#111827]">本阶段目标：</span>
-                  <span>{stage.objective}</span>
+                  <span className="font-semibold text-[#111827]">
+                    {isCustomStrategicFocus
+                      ? `当前战略目标（${activeStrategicPreset.shortLabel}）：`
+                      : '本阶段目标：'}
+                  </span>
+                  <span>{effectiveDisplayObjective}</span>
                 </p>
-                <p className="text-[11px] text-[#64748B] break-words">
-                  <span className="font-medium text-[#475569]">核心要求：</span>
-                  <span>{stage.goutoujunshiFocus}</span>
-                </p>
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[#64748B]">
+                  <span className="break-words">
+                    <span className="font-medium text-[#475569]">核心要求：</span>
+                    <span>{effectiveCoreFocus}</span>
+                  </span>
+                  {isCustomStrategicFocus && (
+                    <button
+                      type="button"
+                      onClick={() => handleSelectStrategicFocus('stage_default')}
+                      className="text-[#2554C7] hover:text-[#1D429E] font-medium cursor-pointer whitespace-nowrap"
+                    >
+                      恢复阶段默认
+                    </button>
+                  )}
+                </div>
               </div>
               <button
                 type="button"
                 onClick={() => setIsObjectiveExpanded(false)}
                 className="inline-flex items-center gap-0.5 text-[11px] font-medium text-[#64748B] hover:text-[#1D429E] whitespace-nowrap shrink-0 pt-0.5 cursor-pointer"
-                title="收起详细目标展示框（练习中仍可通过对话框右上角悬浮「目标指引」快速查看）"
+                title="收起详细目标展示框（练习中仍可通过对话框右上角悬浮「目标指引」快速查看与切换）"
               >
                 <span>收起</span>
                 <ChevronUp className="w-3.5 h-3.5" />
@@ -3749,18 +4406,28 @@ export function TrainingArena({
           {/* Minimal Immersive Focus Mode Top Bar (Shown via CSS only when Focus Mode is active) */}
           <div className="arena-focus-topbar items-center justify-between gap-2 px-3.5 pb-2 border-b border-[#E4E7EC]/80 bg-white/95 backdrop-blur-sm shrink-0">
             <div className="flex items-center gap-2 min-w-0 overflow-hidden">
-              <AvatarImage
-                src={persona.avatarUrl}
-                alt={persona.name}
-                fallbackText={persona.name}
-                className="w-7 h-7 rounded-full border border-[#E4E7EC] shrink-0"
-              />
-              <span className="text-sm font-semibold text-[#111827] truncate">{persona.name}</span>
-              <div className="hidden sm:flex items-center shrink-0">
+              <button
+                type="button"
+                onClick={() => setInspectedPersona(persona)}
+                aria-label={`查看 ${persona.name} 详细资料`}
+                title={`点击查看 ${persona.name} 的详细资料、加分项与雷区`}
+                className="inline-flex items-center gap-1.5 min-w-0 shrink-0 hover:opacity-85 transition-opacity cursor-pointer"
+              >
+                <AvatarImage
+                  src={persona.avatarUrl}
+                  alt={persona.name}
+                  fallbackText={persona.name}
+                  className="w-7 h-7 rounded-full border border-[#E4E7EC] shrink-0"
+                />
+                <span className="text-sm font-semibold text-[#111827] truncate">{persona.name}</span>
+                <Info className="w-3.5 h-3.5 text-[#64748B] shrink-0" />
+              </button>
+              <div className="hidden sm:flex items-center min-w-0 overflow-hidden">
                 <PersonalityTraitIconStrip
                   traits={activePersonaTraits}
                   activeFeedback={lastTraitFeedback}
                   variant="compact"
+                  singleLine
                   onSelectTrait={handleOpenTraitInspector}
                 />
               </div>
@@ -3782,17 +4449,31 @@ export function TrainingArena({
           {/* Desktop & Tablet Persona Info & Affinity Header (Compact Single-Row to Maximize Chat Height) */}
           <div data-arena-chat-header className="hidden md:flex px-4 py-2.5 border-b border-[#E4E7EC] items-center justify-between gap-3 shrink-0">
             <div className="flex items-center gap-2.5 min-w-0 flex-1">
-              <AvatarImage
-                src={persona.avatarUrl}
-                alt={`${persona.name}的头像`}
-                fallbackText={persona.name}
-                className="w-9 h-9 rounded-full border border-[#E4E7EC] shrink-0"
-              />
+              <button
+                type="button"
+                onClick={() => setInspectedPersona(persona)}
+                aria-label={`查看 ${persona.name} 详细资料`}
+                title={`点击查看 ${persona.name} 的详细资料、加分项与雷区`}
+                className="rounded-full shrink-0 hover:opacity-85 transition-opacity cursor-pointer"
+              >
+                <AvatarImage
+                  src={persona.avatarUrl}
+                  alt={`${persona.name}的头像`}
+                  fallbackText={persona.name}
+                  className="w-9 h-9 rounded-full border border-[#E4E7EC] shrink-0"
+                />
+              </button>
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-2 min-w-0">
-                  <h2 className="text-sm font-semibold text-[#111827] truncate shrink-0">
-                    {persona.name}
-                  </h2>
+                  <button
+                    type="button"
+                    onClick={() => setInspectedPersona(persona)}
+                    title={`查看 ${persona.name} 的详细资料与雷区`}
+                    className="inline-flex items-center gap-1 text-sm font-semibold text-[#111827] hover:text-[#2554C7] truncate shrink-0 cursor-pointer transition-colors"
+                  >
+                    <span>{persona.name}</span>
+                    <Info className="w-3.5 h-3.5 text-[#64748B]" />
+                  </button>
                   <span className="text-[11px] text-[#64748B] truncate">
                     {persona.age}岁 · {persona.occupation} · {persona.mbti} · {currentMood}
                   </span>
@@ -3808,6 +4489,7 @@ export function TrainingArena({
                     traits={activePersonaTraits}
                     activeFeedback={lastTraitFeedback}
                     variant="compact"
+                    singleLine
                     onSelectTrait={handleOpenTraitInspector}
                   />
                   <span className="hidden xl:inline text-[11px] text-[#64748B] truncate">
@@ -4064,6 +4746,9 @@ export function TrainingArena({
               }
               onObserveEnvironment={handleToggleEnvObserveDrawer}
               onOpenOnboarding={() => setShowStage0Onboarding(true)}
+              refusalScenarioId={offlineRefusalScenario}
+              frustrationProfile={frustrationProfile}
+              onSelectRefusalScenario={handleSelectRefusalScenario}
               onFillInput={(text) => {
                 setInputText(text);
                 window.requestAnimationFrame(() => composerInputRef.current?.focus());
@@ -4077,9 +4762,95 @@ export function TrainingArena({
             />
           )}
 
+          {/* Active Pre-Drill Challenge Mission Live Strip */}
+          {activeChallengeMission && (
+            <div
+              className={`px-3 md:px-4 py-1.5 border-b flex flex-col sm:flex-row sm:items-center justify-between gap-1 sm:gap-2 text-xs shrink-0 ${
+                challengeStatus === 'completed'
+                  ? 'bg-[#F0FDF4] border-[#BBF7D0] text-[#166534]'
+                  : challengeStatus === 'failed'
+                  ? 'bg-[#FEF2F2] border-[#FECACA] text-[#991B1B]'
+                  : 'bg-[#FFFBEB] border-[#FDE68A] text-[#92400E]'
+              }`}
+            >
+              <div className="flex items-center justify-between sm:justify-start gap-2 min-w-0 flex-1">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <Trophy className="w-3.5 h-3.5 shrink-0" />
+                  <span className="font-semibold truncate sm:whitespace-nowrap sm:shrink-0">
+                    挑战：{activeChallengeMission.title}
+                  </span>
+                </div>
+                <span className="hidden sm:inline text-[#CBD5E1] shrink-0">·</span>
+                <span className="hidden sm:inline truncate text-[11px] opacity-90">
+                  {challengeProgressText || activeChallengeMission.objective}
+                </span>
+                {/* Mobile inline reward + actions on Row 1 */}
+                <div className="flex sm:hidden items-center gap-2 shrink-0">
+                  <span className="font-mono-num text-[11px] font-semibold whitespace-nowrap">
+                    {challengeStatus === 'completed'
+                      ? `✓ +${activeChallengeMission.rewardPoints}分`
+                      : challengeStatus === 'failed'
+                      ? '未达成'
+                      : `+${activeChallengeMission.rewardPoints}分`}
+                  </span>
+                  {userTurnCount === 0 && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setIsChallengePickerOpen(true)}
+                        className="text-[11px] font-medium underline underline-offset-2 cursor-pointer whitespace-nowrap"
+                      >
+                        更换
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleSelectChallengeMission('none')}
+                        className="text-[11px] font-medium opacity-75 cursor-pointer whitespace-nowrap"
+                      >
+                        取消
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+              {/* Mobile Row 2: full readable progress text */}
+              <div className="sm:hidden text-[11px] opacity-90 leading-snug line-clamp-2 pl-5">
+                {challengeProgressText || activeChallengeMission.objective}
+              </div>
+              {/* Desktop right-aligned reward + actions */}
+              <div className="hidden sm:flex items-center gap-2 shrink-0">
+                <span className="font-mono-num text-[11px] font-semibold whitespace-nowrap">
+                  {challengeStatus === 'completed'
+                    ? `✓ 已达成 +${activeChallengeMission.rewardPoints}分`
+                    : challengeStatus === 'failed'
+                    ? '未达成'
+                    : `+${activeChallengeMission.rewardPoints}分`}
+                </span>
+                {userTurnCount === 0 && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setIsChallengePickerOpen(true)}
+                      className="text-[11px] font-medium underline underline-offset-2 hover:opacity-80 cursor-pointer whitespace-nowrap"
+                    >
+                      更换
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleSelectChallengeMission('none')}
+                      className="text-[11px] font-medium opacity-75 hover:opacity-100 cursor-pointer whitespace-nowrap"
+                    >
+                      取消
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          )}
+
           {/* Chat Message Stream + Floating Helper Drawers (keeps composer always pinned & chat spacious) */}
           <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
-          {/* Floating Quick Objective Guide Button & Popover (always reachable during practice or when top objective box is collapsed) */}
+          {/* Floating Quick Objective Guide & Core-Goal Switcher (always reachable during practice without returning to global settings) */}
           {(drillStarted ||
             userTurnCount > 0 ||
             !isObjectiveExpanded ||
@@ -4097,26 +4868,38 @@ export function TrainingArena({
                 className={`pointer-events-auto inline-flex items-center gap-1.5 min-h-[34px] md:min-h-[30px] px-2.5 py-1.5 rounded-lg text-xs font-medium border shadow-xs backdrop-blur-sm transition-colors whitespace-nowrap cursor-pointer ${
                   showFloatingObjectiveGuide
                     ? 'bg-[#2554C7] border-[#2554C7] text-white'
-                    : 'bg-white/92 border-[#D6E0EE] text-[#334155] hover:border-[#2554C7] hover:text-[#1D429E]'
+                    : isCustomStrategicFocus
+                      ? 'bg-[#EEF3FC]/95 border-[#93B4F5] text-[#1D429E] hover:border-[#2554C7]'
+                      : 'bg-white/92 border-[#D6E0EE] text-[#334155] hover:border-[#2554C7] hover:text-[#1D429E]'
                 }`}
-                title="快速查看本阶段目标与核心要求"
+                title="快速查看本阶段核心要求，或直接切换训练战略方向与阶段"
               >
                 <Target className="w-3.5 h-3.5 shrink-0" />
-                <span>目标指引</span>
+                <span>
+                  {isCustomStrategicFocus
+                    ? `目标指引 · ${activeStrategicPreset.shortLabel}`
+                    : '目标指引'}
+                </span>
+                <ChevronDown
+                  className={`w-3.5 h-3.5 shrink-0 transition-transform duration-150 ${
+                    showFloatingObjectiveGuide ? 'rotate-180' : ''
+                  }`}
+                />
               </button>
 
               {showFloatingObjectiveGuide && (
                 <div
                   role="dialog"
-                  aria-label="本阶段目标指引"
-                  className="pointer-events-auto mt-1.5 w-[min(calc(100vw-1.75rem),360px)] max-h-[min(64vh,440px)] overflow-y-auto rounded-xl bg-white border border-[#DCE4F0] shadow-[0_14px_34px_rgba(15,23,42,0.14)] p-3.5 text-left space-y-3"
+                  aria-label="目标指引与核心目标快速切换"
+                  className="pointer-events-auto mt-1.5 w-[min(calc(100vw-1.75rem),380px)] max-h-[min(68vh,480px)] overflow-y-auto rounded-xl bg-white border border-[#DCE4F0] shadow-[0_14px_34px_rgba(15,23,42,0.14)] p-3.5 text-left space-y-3"
                 >
                   <div className="flex items-start justify-between gap-2 pb-2 border-b border-[#F1F5F9]">
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5 text-xs font-semibold text-[#111827]">
                         <Target className="w-3.5 h-3.5 text-[#2554C7] shrink-0" />
                         <span>
-                          0{stage.order}. {stage.shortName} · 目标指引
+                          0{stage.order}. {stage.shortName}
+                          {isCustomStrategicFocus ? ` · ${activeStrategicPreset.shortLabel}` : ''}
                         </span>
                       </div>
                       {scenarioTag && (
@@ -4135,59 +4918,309 @@ export function TrainingArena({
                     </button>
                   </div>
 
-                  <div className="space-y-1">
-                    <div className="text-[11px] font-semibold text-[#475569]">本阶段目标</div>
-                    <p className="text-xs text-[#111827] leading-relaxed">{stage.objective}</p>
+                  {/* Segmented View Switcher: Core Guide vs Quick Switch Core Goal */}
+                  <div
+                    className="grid grid-cols-2 gap-1 p-1 bg-[#F1F5F9] rounded-lg"
+                    role="tablist"
+                    aria-label="目标指引视图切换"
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={objectiveGuideTab === 'guide'}
+                      onClick={() => setObjectiveGuideTab('guide')}
+                      className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                        objectiveGuideTab === 'guide'
+                          ? 'bg-white text-[#111827] shadow-xs'
+                          : 'text-[#526071] hover:text-[#111827]'
+                      }`}
+                    >
+                      核心要求指引
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={objectiveGuideTab === 'switch'}
+                      onClick={() => setObjectiveGuideTab('switch')}
+                      className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                        objectiveGuideTab === 'switch'
+                          ? 'bg-white text-[#1D429E] shadow-xs'
+                          : 'text-[#526071] hover:text-[#111827]'
+                      }`}
+                    >
+                      快速切换目标
+                    </button>
                   </div>
 
-                  <div className="space-y-1.5 pt-2 border-t border-[#F1F5F9]">
-                    <div className="text-[11px] font-semibold text-[#1D429E]">
-                      核心要求 · {stage.goutoujunshiFocus}
+                  {strategicSwitchNotice && (
+                    <div className="flex items-center gap-1.5 rounded-lg bg-[#F0FDF4] border border-[#BBF7D0] px-2.5 py-1.5 text-[11px] font-medium text-[#15803D]">
+                      <Check className="w-3.5 h-3.5 shrink-0" />
+                      <span>{strategicSwitchNotice}</span>
                     </div>
-                    <div className="divide-y divide-[#F1F5F9]">
-                      {stage.coreMindsets.map((mindset, idx) => (
-                        <div key={mindset.title} className="py-1.5 first:pt-0.5 last:pb-0">
-                          <div className="flex items-baseline gap-1.5 text-xs font-medium text-[#111827]">
-                            <span className="font-mono-num text-[11px] text-[#2554C7] shrink-0">
-                              0{idx + 1}
-                            </span>
-                            <span>{mindset.title}</span>
-                          </div>
-                          <p className="mt-0.5 pl-5 text-[11px] text-[#526071] leading-relaxed">
-                            {mindset.tip}
-                          </p>
+                  )}
+
+                  {objectiveGuideTab === 'guide' ? (
+                    <>
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-semibold text-[#475569]">
+                            {isCustomStrategicFocus
+                              ? `当前战略目标 · ${activeStrategicPreset.shortLabel}`
+                              : '本阶段目标'}
+                          </span>
+                          {isCustomStrategicFocus && (
+                            <button
+                              type="button"
+                              onClick={() => handleSelectStrategicFocus('stage_default')}
+                              className="text-[11px] font-medium text-[#2554C7] hover:text-[#1D429E] cursor-pointer whitespace-nowrap"
+                            >
+                              恢复阶段默认
+                            </button>
+                          )}
                         </div>
-                      ))}
-                    </div>
-                  </div>
+                        <p className="text-xs text-[#111827] leading-relaxed">
+                          {effectiveDisplayObjective}
+                        </p>
+                      </div>
 
-                  <div className="space-y-1.5 pt-2 border-t border-[#F1F5F9] text-[11px] leading-relaxed">
-                    <p className="text-[#9A3412]">
-                      <span className="font-semibold">避坑提醒：</span>
-                      {stage.avoidTrap}
-                    </p>
-                    <p className="text-[#15803D]">
-                      <span className="font-semibold">进阶信号：</span>
-                      {stage.nextStageSignal}
-                    </p>
-                  </div>
+                      <div className="space-y-1.5 pt-2 border-t border-[#F1F5F9]">
+                        <div className="text-[11px] font-semibold text-[#1D429E]">
+                          核心要求 · {effectiveCoreFocus}
+                        </div>
+                        <div className="divide-y divide-[#F1F5F9]">
+                          {effectiveCoreMindsets.map((mindset, idx) => (
+                            <div key={mindset.title} className="py-1.5 first:pt-0.5 last:pb-0">
+                              <div className="flex items-baseline gap-1.5 text-xs font-medium text-[#111827]">
+                                <span className="font-mono-num text-[11px] text-[#2554C7] shrink-0">
+                                  0{idx + 1}
+                                </span>
+                                <span>{mindset.title}</span>
+                              </div>
+                              <p className="mt-0.5 pl-5 text-[11px] text-[#526071] leading-relaxed">
+                                {mindset.tip}
+                              </p>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
 
-                  {!isMobileViewport && !isControlStripCollapsed && (
-                    <div className="pt-2 border-t border-[#F1F5F9] flex items-center justify-between gap-2 text-[11px]">
-                      <span className="text-[#64748B]">
-                        顶部目标展示框当前已{isObjectiveExpanded ? '展开' : '收起'}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setIsObjectiveExpanded((prev) => !prev);
-                          setShowFloatingObjectiveGuide(false);
-                        }}
-                        className="font-medium text-[#2554C7] hover:text-[#1D429E] cursor-pointer whitespace-nowrap"
-                      >
-                        {isObjectiveExpanded ? '收起顶部目标框' : '展开顶部目标框'}
-                      </button>
-                    </div>
+                      <div className="space-y-1.5 pt-2 border-t border-[#F1F5F9] text-[11px] leading-relaxed">
+                        <p className="text-[#9A3412]">
+                          <span className="font-semibold">避坑提醒：</span>
+                          {activeRefusalScenario
+                            ? activeRefusalScenario.avoidPitfalls.join('；')
+                            : stage.avoidTrap}
+                        </p>
+                        <p className="text-[#15803D]">
+                          <span className="font-semibold">
+                            {activeRefusalScenario ? '满分应变信号：' : '进阶信号：'}
+                          </span>
+                          {activeRefusalScenario
+                            ? '情绪平稳不回怼、立刻停止施压并给对方留出物理与心理退路，用一句清爽得体的话完成零内耗收场。'
+                            : stage.nextStageSignal}
+                        </p>
+                      </div>
+
+                      <div className="pt-2 border-t border-[#F1F5F9] flex items-center justify-between gap-2 text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() => setObjectiveGuideTab('switch')}
+                          className="font-medium text-[#2554C7] hover:text-[#1D429E] cursor-pointer whitespace-nowrap"
+                        >
+                          调整战略方向 / 切换阶段 →
+                        </button>
+                        {!isMobileViewport && !isControlStripCollapsed && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIsObjectiveExpanded((prev) => !prev);
+                              setShowFloatingObjectiveGuide(false);
+                            }}
+                            className="text-[#64748B] hover:text-[#111827] cursor-pointer whitespace-nowrap"
+                          >
+                            {isObjectiveExpanded ? '收起顶部目标框' : '展开顶部目标框'}
+                          </button>
+                        )}
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      {/* Section 1: Live Strategic Direction Override (zero interruption to current conversation) */}
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-semibold text-[#111827]">
+                            本轮战略方向
+                          </span>
+                          <span className="text-[11px] text-[#64748B]">不中断对话 · 实时生效</span>
+                        </div>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          {STRATEGIC_FOCUS_PRESETS.map((preset) => {
+                            const isActive = strategicFocusId === preset.id;
+                            return (
+                              <button
+                                key={preset.id}
+                                type="button"
+                                onClick={() => handleSelectStrategicFocus(preset.id)}
+                                className={`p-2 rounded-lg border text-left transition-colors cursor-pointer ${
+                                  isActive
+                                    ? 'bg-[#EEF3FC] border-[#2554C7] text-[#1D429E]'
+                                    : 'bg-white border-[#E4E7EC] text-[#334155] hover:border-[#C7D7F7] hover:bg-[#F8FAFF]'
+                                }`}
+                              >
+                                <div className="flex items-center justify-between gap-1 text-xs font-semibold">
+                                  <span className="truncate">{preset.shortLabel}</span>
+                                  {isActive && <Check className="w-3.5 h-3.5 text-[#2554C7] shrink-0" />}
+                                </div>
+                                <p className="mt-0.5 text-[11px] text-[#64748B] leading-snug line-clamp-2">
+                                  {preset.summary}
+                                </p>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {/* Stage 00 Exclusive: Quick Refusal Reaction Drill Switcher */}
+                      {isOfflineApproachStage && (
+                        <div className="space-y-2 pt-2.5 border-t border-[#F1F5F9]">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-semibold text-[#B91C1C]">
+                              搭讪拒绝模拟 · 抗挫折{' '}
+                              <span className="font-mono-num tabular-nums">
+                                x{frustrationProfile.coefficient.toFixed(2)}
+                              </span>
+                            </span>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => {
+                                  handleSelectRefusalScenario('random');
+                                  setShowFloatingObjectiveGuide(false);
+                                }}
+                                className="text-[11px] font-medium text-[#B91C1C] hover:text-[#991B1B] cursor-pointer whitespace-nowrap disabled:opacity-50"
+                              >
+                                随机盲测
+                              </button>
+                              {activeRefusalScenario && (
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => {
+                                    handleSelectRefusalScenario('none');
+                                    setShowFloatingObjectiveGuide(false);
+                                  }}
+                                  className="text-[11px] text-[#64748B] hover:text-[#111827] cursor-pointer whitespace-nowrap disabled:opacity-50"
+                                >
+                                  恢复常规
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                          <div className="grid grid-cols-2 gap-1.5">
+                            {OFFLINE_REFUSAL_SCENARIOS.map((item) => {
+                              const isSelected = offlineRefusalScenario === item.id;
+                              return (
+                                <button
+                                  key={item.id}
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => {
+                                    handleSelectRefusalScenario(item.id);
+                                    setShowFloatingObjectiveGuide(false);
+                                  }}
+                                  className={`p-2 rounded-lg border text-left transition-colors cursor-pointer disabled:opacity-50 ${
+                                    isSelected
+                                      ? 'bg-[#FEF2F2] border-[#DC2626] text-[#B91C1C]'
+                                      : 'bg-white border-[#E4E7EC] text-[#334155] hover:border-[#FCA5A5] hover:bg-[#FFFBFB]'
+                                  }`}
+                                >
+                                  <div className="flex items-center justify-between gap-1 text-xs font-semibold">
+                                    <span className="truncate">{item.label}</span>
+                                    <span className="text-[10px] font-medium opacity-75 shrink-0">
+                                      {item.intensity}
+                                    </span>
+                                  </div>
+                                  <p className="mt-0.5 text-[11px] text-[#64748B] leading-snug line-clamp-2">
+                                    {item.summary}
+                                  </p>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Section 2: Quick Stage Switch (00–05) right inside floating menu */}
+                      <div className="space-y-2 pt-2.5 border-t border-[#F1F5F9]">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-semibold text-[#111827]">
+                            快捷切换主阶段（00–05）
+                          </span>
+                          {userTurnCount > 0 && (
+                            <label className="inline-flex items-center gap-1.5 text-[11px] text-[#526071] cursor-pointer select-none">
+                              <input
+                                type="checkbox"
+                                checked={keepChatOnStageSwitch}
+                                onChange={(e) => setKeepChatOnStageSwitch(e.target.checked)}
+                                className="w-3.5 h-3.5 rounded border-[#CBD5E1] text-[#2554C7] focus:ring-[#2554C7]"
+                              />
+                              <span>保留当前对话</span>
+                            </label>
+                          )}
+                        </div>
+                        <div className="space-y-1">
+                          {TRAINING_STAGES.map((st) => {
+                            const isCurrent = st.id === stage.id;
+                            const isZero = st.order === 0;
+                            return (
+                              <button
+                                key={st.id}
+                                type="button"
+                                disabled={isSending || isTriggeringTwist}
+                                onClick={() => handleQuickSwitchStageFromGuide(st.id)}
+                                className={`w-full px-2.5 py-2 rounded-lg border text-left transition-colors flex items-start justify-between gap-2 disabled:opacity-50 cursor-pointer ${
+                                  isCurrent
+                                    ? isZero
+                                      ? 'bg-[#FFFBEB] border-[#F59E0B]/60 text-[#B45309]'
+                                      : 'bg-[#EEF3FC] border-[#2554C7] text-[#1D429E]'
+                                    : 'bg-white border-[#E4E7EC] text-[#334155] hover:border-[#C7D7F7] hover:bg-[#F8FAFF]'
+                                }`}
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <div className="text-xs font-semibold">
+                                    0{st.order}. {st.shortName}
+                                  </div>
+                                  <div className="mt-0.5 text-[11px] text-[#64748B] truncate">
+                                    {st.goutoujunshiFocus}
+                                  </div>
+                                </div>
+                                {isCurrent && (
+                                  <Check className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <div className="pt-2 border-t border-[#F1F5F9] flex items-center justify-between gap-2 text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() => setObjectiveGuideTab('guide')}
+                          className="font-medium text-[#2554C7] hover:text-[#1D429E] cursor-pointer whitespace-nowrap"
+                        >
+                          ← 查看当前核心指引
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShowFloatingObjectiveGuide(false)}
+                          className="text-[#64748B] hover:text-[#111827] cursor-pointer whitespace-nowrap"
+                        >
+                          完成并继续对话
+                        </button>
+                      </div>
+                    </>
                   )}
                 </div>
               )}
@@ -4197,7 +5230,15 @@ export function TrainingArena({
           <div
             ref={chatStreamRef}
             data-arena-message-stream
-            className="flex-1 min-h-0 overflow-y-auto px-3.5 py-3.5 md:px-5 md:py-5 space-y-3.5 md:space-y-4 bg-[#FAFBFD]"
+            className={`flex-1 min-h-0 overflow-y-auto px-3.5 pb-3.5 md:px-5 md:pb-5 space-y-3.5 md:space-y-4 bg-[#FAFBFD] ${
+              drillStarted ||
+              userTurnCount > 0 ||
+              !isObjectiveExpanded ||
+              isControlStripCollapsed ||
+              isMobileViewport
+                ? 'pt-12 md:pt-12'
+                : 'pt-3.5 md:pt-5'
+            }`}
           >
             {(!drillStarted && userTurnCount === 0 && !isGeneratingScenario && !isTriggeringTwist) ||
             (messages.length === 0 && !isGeneratingScenario && !isTriggeringTwist) ? (
@@ -4209,9 +5250,12 @@ export function TrainingArena({
                 activeIntelCount={activeIntelCount}
                 difficultyBoost={isDifficultyBoosted}
                 boostRewardPoints={boostRewardPoints}
+                activeChallengeMission={activeChallengeMission}
                 disabled={isBusy}
                 onFocusPersonaStep={() => handleFocusGuideStep('persona')}
                 onFocusStageStep={() => handleFocusGuideStep('stage')}
+                onInspectPersona={() => setInspectedPersona(persona)}
+                onOpenChallengePicker={() => setIsChallengePickerOpen(true)}
                 onToggleDifficultyBoost={() => handleTogglePersonaDifficultyBoost(persona.id)}
                 onStartConversation={handleStartGuidedDrill}
               />
@@ -4458,8 +5502,10 @@ export function TrainingArena({
 
                         {/* Optional Trait Trigger Feedback, Inner Thought, Read Receipt & Actions */}
                         <div
-                          className={`mt-1.5 flex flex-col gap-1 max-w-[85%] ${
-                            isUser ? 'items-end' : 'items-start pl-10'
+                          className={`mt-1.5 flex flex-col gap-1 ${
+                            isUser
+                              ? 'items-end max-w-[85%]'
+                              : 'items-start w-full max-w-[92%] md:max-w-[85%] pl-10'
                           }`}
                         >
                           {!isUser && msg.traitFeedback && (
@@ -4481,15 +5527,54 @@ export function TrainingArena({
                               }}
                             />
                           )}
-                          {!isUser && showInnerThought && msg.innerThought && (
-                            <div
-                              data-arena-focus-hide
-                              className="text-xs text-[#475569] bg-[#F1F5F9] px-3 py-1.5 rounded-lg leading-relaxed"
-                            >
-                              <span className="font-medium text-[#1D429E]">内心OS：</span>
-                              {msg.innerThought}
-                            </div>
-                          )}
+                          {!isUser && showInnerThought && msg.innerThought && (() => {
+                            const isThoughtExpanded = Boolean(expandedInnerThoughtIds[msg.id]);
+                            return (
+                              <div
+                                data-arena-focus-hide
+                                className="w-full max-w-[440px] rounded-xl bg-[#F4F6FA] border border-[#E5EAF2] text-xs text-[#475569]"
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExpandedInnerThoughtIds((prev) => ({
+                                      ...prev,
+                                      [msg.id]: !prev[msg.id],
+                                    }))
+                                  }
+                                  aria-expanded={isThoughtExpanded}
+                                  className="w-full px-2.5 py-1.5 flex items-center justify-between gap-2 text-left cursor-pointer"
+                                  title={isThoughtExpanded ? '收起内心OS' : '展开查看对方完整内心OS'}
+                                >
+                                  <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                                    <span className="font-medium text-[#1D429E] whitespace-nowrap shrink-0">
+                                      内心OS
+                                    </span>
+                                    {!isThoughtExpanded && (
+                                      <>
+                                        <span aria-hidden="true" className="text-[#CBD5E1] shrink-0">
+                                          ·
+                                        </span>
+                                        <span className="truncate text-[#64748B]">
+                                          {msg.innerThought}
+                                        </span>
+                                      </>
+                                    )}
+                                  </div>
+                                  <ChevronDown
+                                    className={`w-3.5 h-3.5 text-[#64748B] transition-transform duration-150 shrink-0 ${
+                                      isThoughtExpanded ? 'rotate-180' : ''
+                                    }`}
+                                  />
+                                </button>
+                                {isThoughtExpanded && (
+                                  <div className="px-3 pb-2.5 pt-1.5 border-t border-[#E5EAF2] leading-relaxed text-[#334155]">
+                                    {msg.innerThought}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })()}
                           <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#94A3B8] font-mono-num">
                             <span>{msg.timestamp}</span>
                             {isUser &&
@@ -4693,6 +5778,7 @@ export function TrainingArena({
           {isOfflineApproachStage && isAwkwardRescueOpen && (
             <AwkwardRescueDrawer
               latestFeedback={latestOfflineBodyLanguage}
+              refusalScenarioId={offlineRefusalScenario}
               disabled={isBusy}
               onClose={() => setIsAwkwardRescueOpen(false)}
               onFillInput={(text) => {
@@ -5720,8 +6806,16 @@ export function TrainingArena({
 
       {/* Modal 1: Create Custom Gamer Persona */}
       {showCustomModal && (
-        <div className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4">
-          <div className="bg-white border border-[#E4E7EC] rounded-xl max-w-lg w-full p-6 space-y-4">
+        <div
+          className="fixed inset-0 z-50 bg-black/45 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setShowCustomModal(false)}
+        >
+          <div
+            className="bg-white border border-[#E4E7EC] rounded-t-2xl sm:rounded-xl max-w-lg w-full max-h-[90dvh] overflow-y-auto p-4 sm:p-6 pb-[max(1.25rem,env(safe-area-inset-bottom))] space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="flex items-center justify-between pb-3 border-b border-[#F1F5F9]">
               <h3 className="text-base font-semibold text-[#111827]">
                 创建自定义模拟{targetRoleLabel}对象
@@ -5963,15 +7057,15 @@ export function TrainingArena({
                   <span className="text-xs font-semibold text-[#526071]">
                     选择{targetRoleLabel}对象
                   </span>
-                  {hiddenPresetCount > 0 && (
-                    <button
-                      type="button"
-                      onClick={onRestoreAllPresets}
-                      className="min-h-[44px] px-2 inline-flex items-center text-xs font-medium text-[#2554C7] cursor-pointer"
-                    >
-                      恢复默认对象
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onClick={onRerollRandomPersona}
+                    disabled={isBusy}
+                    className="min-h-[44px] px-2 inline-flex items-center gap-1 text-xs font-medium text-[#2554C7] disabled:opacity-40 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    换个随机对象
+                  </button>
                 </div>
 
                 <div className="grid grid-cols-2 gap-2">
@@ -6025,36 +7119,46 @@ export function TrainingArena({
                             </button>
                           )}
                         </div>
-                        <button
-                          type="button"
-                          role="switch"
-                          aria-checked={isPersonaBoosted}
-                          disabled={isBusy || isBoostLocked}
-                          onClick={() => handleTogglePersonaDifficultyBoost(p.id)}
-                          className={`w-full px-2.5 py-1.5 border-t flex items-center justify-between text-[11px] font-medium transition-colors ${
-                            isBoostLocked
-                              ? 'opacity-50 cursor-not-allowed'
-                              : 'cursor-pointer'
-                          } ${
-                            isPersonaBoosted
-                              ? 'border-[#FED7AA] bg-[#FFEDD5]/70 text-[#C2410C]'
-                              : 'border-[#F1F5F9] bg-[#FAFBFD] text-[#64748B]'
-                          }`}
-                        >
-                          <span className="inline-flex items-center gap-1">
+                        <div className="grid grid-cols-2 border-t border-[#F1F5F9]">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowMobileSetupSheet(false);
+                              setInspectedPersona(p);
+                            }}
+                            className="px-2 py-1.5 border-r border-[#F1F5F9] bg-[#FAFBFD] text-[#1D429E] active:bg-[#EEF3FC] flex items-center justify-center gap-1 text-[11px] font-medium cursor-pointer"
+                          >
+                            <Info className="w-3 h-3" />
+                            <span>看资料</span>
+                          </button>
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={isPersonaBoosted}
+                            disabled={isBusy || isBoostLocked}
+                            onClick={() => handleTogglePersonaDifficultyBoost(p.id)}
+                            className={`px-2 py-1.5 flex items-center justify-center gap-1 text-[11px] font-medium transition-colors ${
+                              isBoostLocked
+                                ? 'opacity-50 cursor-not-allowed'
+                                : 'cursor-pointer'
+                            } ${
+                              isPersonaBoosted
+                                ? 'bg-[#FFEDD5]/70 text-[#C2410C]'
+                                : 'bg-[#FAFBFD] text-[#64748B]'
+                            }`}
+                          >
                             <Flame className="w-3 h-3" />
-                            难度增强
-                          </span>
-                          <span className="font-mono-num">
-                            {isBoostLocked
-                              ? isPersonaBoosted
-                                ? '已锁定(开)'
-                                : '已锁定'
-                              : isPersonaBoosted
-                              ? '开启'
-                              : '关闭'}
-                          </span>
-                        </button>
+                            <span>
+                              {isBoostLocked
+                                ? isPersonaBoosted
+                                  ? '难度(开)'
+                                  : '已锁定'
+                                : isPersonaBoosted
+                                ? '难度开'
+                                : '难度关'}
+                            </span>
+                          </button>
+                        </div>
                       </div>
                     );
                   })}
@@ -6079,10 +7183,52 @@ export function TrainingArena({
                       setShowMobileSetupSheet(false);
                       setShowCustomModal(true);
                     }}
-                    className="h-11 inline-flex items-center justify-center gap-1.5 rounded-xl border border-dashed border-[#CBD5E1] text-xs font-medium text-[#344054] active:bg-[#F8FAFC] cursor-pointer"
+                    className="h-11 inline-flex items-center justify-center gap-1.5 rounded-xl border border-dashed border-[#CBD5E1] bg-white text-xs font-semibold text-[#526071] active:border-[#2554C7] active:text-[#2554C7] cursor-pointer"
                   >
                     <Plus className="w-4 h-4" />
                     自定义对象
+                  </button>
+                </div>
+
+                {/* Mobile Pre-Drill Challenge Mission Selector */}
+                <div className="pt-2 border-t border-[#F1F5F9]">
+                  <button
+                    type="button"
+                    disabled={isBusy || userTurnCount > 0}
+                    onClick={() => {
+                      setShowMobileSetupSheet(false);
+                      setIsChallengePickerOpen(true);
+                    }}
+                    className={`w-full px-3 py-2.5 rounded-xl border flex items-center justify-between gap-2 text-left transition-colors ${
+                      userTurnCount > 0 ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'
+                    } ${
+                      activeChallengeMission
+                        ? 'bg-[#FFFBEB] border-[#FCD34D] text-[#92400E]'
+                        : 'bg-[#FAFBFD] border-[#E4E7EC] text-[#344054]'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 text-xs font-semibold">
+                        <Trophy className="w-3.5 h-3.5 text-[#D97706] shrink-0" />
+                        <span className="truncate">
+                          {activeChallengeMission
+                            ? `挑战任务：${activeChallengeMission.title}`
+                            : '演练前设定「挑战任务」'}
+                        </span>
+                      </div>
+                      <p className="mt-0.5 text-[11px] opacity-80 truncate">
+                        {userTurnCount > 0
+                          ? '对话已开始，重置对话后可更换挑战任务'
+                          : activeChallengeMission
+                          ? activeChallengeMission.objective
+                          : '如：必须成功化解一次激烈反应 · 完成解锁专属成就与勋章'}
+                      </p>
+                    </div>
+                    <span className="text-[11px] font-semibold shrink-0 text-[#B45309]">
+                      {activeChallengeMission
+                        ? `+${activeChallengeMission.rewardPoints}分`
+                        : '去选择 ›'}
+                    </span>
                   </button>
                 </div>
               </div>
@@ -6147,9 +7293,16 @@ export function TrainingArena({
                   </div>
                   {isObjectiveExpanded && (
                     <div className="space-y-1 text-xs text-[#526071] leading-relaxed">
-                      <p>{stage.objective}</p>
+                      <p>
+                        {isCustomStrategicFocus && (
+                          <span className="font-medium text-[#1D429E] mr-1">
+                            [{activeStrategicPreset.shortLabel}]
+                          </span>
+                        )}
+                        {effectiveDisplayObjective}
+                      </p>
                       <p className="text-[11px] text-[#64748B]">
-                        核心要求：{stage.goutoujunshiFocus}
+                        核心要求：{effectiveCoreFocus}
                       </p>
                     </div>
                   )}
@@ -6572,6 +7725,150 @@ export function TrainingArena({
         onRetry={() => void handleGenerateDebrief({ triggerReason: debriefTriggerReason })}
         onSwitchEngine={onSwitchToFastEngine}
       />
+
+      {/* Modal 3: Persona Profile Detail Inspector */}
+      <PersonaProfileModal
+        persona={inspectedPersona}
+        isCurrentlySelected={inspectedPersona?.id === persona.id}
+        activeFeedback={inspectedPersona?.id === persona.id ? lastTraitFeedback : null}
+        onClose={() => setInspectedPersona(null)}
+        onSelectPersona={(id) => {
+          onSelectPersona(id);
+          setInspectedPersona(null);
+        }}
+        onInspectTrait={(traitId) => {
+          setInspectedPersona(null);
+          handleOpenTraitInspector(traitId);
+        }}
+      />
+
+      {/* Modal 4: Pre-Drill Challenge Mission Picker */}
+      {isChallengePickerOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-[#0F172A]/45 backdrop-blur-[2px] p-0 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="challenge-picker-modal-title"
+          onClick={() => setIsChallengePickerOpen(false)}
+        >
+          <div
+            className="w-full sm:max-w-xl max-h-[90dvh] flex flex-col bg-white rounded-t-2xl sm:rounded-2xl border border-[#E4E7EC] shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 border-b border-[#E4E7EC] flex items-center justify-between gap-3 bg-[#FFFDF7]">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-[#FEF3C7] text-[#B45309] flex items-center justify-center shrink-0">
+                  <Trophy className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <h3
+                    id="challenge-picker-modal-title"
+                    className="text-sm font-semibold text-[#111827]"
+                  >
+                    演练前设定「挑战任务」
+                  </h3>
+                  <p className="text-xs text-[#64748B] mt-0.5">
+                    为本次对话绑定专项通关目标，完成后获得额外荣誉分并解锁专属成就与称号
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsChallengePickerOpen(false)}
+                aria-label="关闭挑战任务弹窗"
+                className="p-1.5 rounded-lg text-[#64748B] hover:text-[#111827] hover:bg-[#F1F5F9] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 sm:p-5 overflow-y-auto space-y-2.5">
+              {CHALLENGE_MISSIONS.map((mission) => {
+                const isSelected = selectedChallengeId === mission.id;
+                const isIntenseMission = mission.id === 'defuse_intense_reaction';
+                return (
+                  <button
+                    key={mission.id}
+                    type="button"
+                    onClick={() => handleSelectChallengeMission(mission.id)}
+                    className={`w-full text-left rounded-xl border p-3.5 transition-colors cursor-pointer ${
+                      isSelected
+                        ? 'bg-[#FFFBEB] border-[#D97706] ring-1 ring-[#F59E0B]/30'
+                        : 'bg-white border-[#E4E7EC] hover:border-[#F59E0B] hover:bg-[#FFFDF7]'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-sm font-semibold text-[#111827]">
+                            {mission.title}
+                          </span>
+                          <span
+                            className={`text-[10px] font-semibold px-1.5 py-0.5 rounded ${
+                              mission.difficultyLabel === '高压'
+                                ? 'bg-[#FEE2E2] text-[#B91C1C]'
+                                : mission.difficultyLabel === '进阶'
+                                ? 'bg-[#FEF3C7] text-[#B45309]'
+                                : 'bg-[#EEF3FC] text-[#1D429E]'
+                            }`}
+                          >
+                            {mission.difficultyLabel} · {mission.tag}
+                          </span>
+                          {isIntenseMission && (
+                            <span className="text-[10px] font-semibold text-[#B45309]">
+                              推荐
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-1 text-xs font-medium text-[#1F2937]">
+                          任务目标：{mission.objective}
+                        </p>
+                        <p className="mt-1 text-[11px] text-[#64748B] leading-relaxed">
+                          通关判定：{mission.passCriteriaText}
+                        </p>
+                      </div>
+                      <div className="shrink-0 text-right">
+                        <div className="text-xs font-mono-num font-bold text-[#B45309]">
+                          +{mission.rewardPoints} 分
+                        </div>
+                        {isSelected && (
+                          <div className="mt-1 inline-flex items-center gap-0.5 text-[11px] font-semibold text-[#15803D]">
+                            <Check className="w-3.5 h-3.5" />
+                            已选
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                    <div className="mt-2 pt-2 border-t border-[#F1F5F9] flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-[11px] text-[#B45309]">
+                      <span>专属奖励：{mission.rewardTitleHint}</span>
+                      {mission.autoTriggerIntenseInApproach && stage.id === 'stranger_approach' && (
+                        <span className="text-[#64748B]">将自动切入激烈反应开场</span>
+                      )}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="px-5 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] border-t border-[#E4E7EC] bg-[#F8FAFC] flex items-center justify-between gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => handleSelectChallengeMission('none')}
+                className="px-3 py-1.5 rounded-lg text-xs font-medium text-[#526071] hover:text-[#111827] hover:bg-[#E4E7EC]/60 cursor-pointer"
+              >
+                暂不开启挑战任务
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsChallengePickerOpen(false)}
+                className="px-4 py-1.5 rounded-lg bg-[#111827] hover:bg-[#1F2937] text-white text-xs font-medium cursor-pointer"
+              >
+                完成
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
