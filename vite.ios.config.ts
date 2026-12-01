@@ -158,6 +158,12 @@ function iosSingleFilePlugin(rootDir: string): Plugin {
         }
       }
 
+      if (/\bjsxDEV\b/.test(jsCode)) {
+        throw new Error(
+          '[tongpin-ios-single-file] 检测到开发态 jsxDEV 调用，请确认以生产模式构建（NODE_ENV=production）！'
+        );
+      }
+
       // Inline SVG icon as data URI
       let faviconHref = '';
       const iconPath = path.resolve(rootDir, 'public/icon.svg');
@@ -218,9 +224,18 @@ function iosSingleFilePlugin(rootDir: string): Plugin {
 }
 
 export default defineConfig(() => {
+  process.env.NODE_ENV = 'production';
   const rootDir = import.meta.dirname ?? process.cwd();
   return {
+    mode: 'production',
     plugins: [react(), tailwindcss(), iosSingleFilePlugin(rootDir)],
+    oxc: {
+      jsx: {
+        runtime: 'automatic' as const,
+        development: false,
+        refresh: false,
+      },
+    },
     define: {
       'process.env.NODE_ENV': JSON.stringify('production'),
     },

@@ -492,6 +492,12 @@ export function buildOfflineSingleHtml(
     }
   }
 
+  if (jsPayloads.some((j) => /\bjsxDEV\b/.test(j.content))) {
+    throw new Error(
+      '[build-offline] 检测到开发态 jsxDEV 调用，请确认以生产模式构建（NODE_ENV=production）！'
+    );
+  }
+
   // 6. Optionally re-compress embedded raster data:image URIs before chunking payloads
   if (imageCompression?.recompressEmbeddedDataUris) {
     const recompressStr = (source: string) =>
@@ -671,7 +677,7 @@ function createOfflineInlinePlugin(
   };
 }
 
-export default defineConfig(({ mode }) => {
+export default defineConfig(({ mode, command }) => {
   const rootDir = import.meta.dirname ?? process.cwd();
   const isOfflineBuild = mode === 'offline' || process.env.BUILD_OFFLINE === 'true';
 
@@ -680,11 +686,19 @@ export default defineConfig(({ mode }) => {
     const tempOfflineDir = path.resolve(rootDir, '.offline-build-tmp');
     const envCompression = readEnvImageCompressionOptions();
     return {
+      mode: 'production',
       plugins: [
         react(),
         tailwindcss(),
         createOfflineInlinePlugin(rootDir, tempOfflineDir, envCompression),
       ],
+      oxc: {
+        jsx: {
+          runtime: 'automatic' as const,
+          development: false,
+          refresh: false,
+        },
+      },
       define: {
         'process.env.NODE_ENV': JSON.stringify('production'),
       },
@@ -715,7 +729,22 @@ export default defineConfig(({ mode }) => {
     };
   }
 
+  if (command === 'build') {
+    process.env.NODE_ENV = 'production';
+  }
+
   return {
+    ...(command === 'build'
+      ? {
+          oxc: {
+            jsx: {
+              runtime: 'automatic' as const,
+              development: false,
+              refresh: false,
+            },
+          },
+        }
+      : {}),
     plugins: [
       react(),
       tailwindcss(),
